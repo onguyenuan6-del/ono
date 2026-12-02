@@ -318,8 +318,6 @@ local function jsonEncode(value)
 	return '"'..text..'"'
 end
 
---[[ Paths already size-checked this boot. appendfile never trims, so each log is capped once
-per boot, the same way the fallback below caps it on every write. ]]
 local trimmedLogs = {}
 local function appendText(path, text)
 	if type(appendfile) == 'function' then
@@ -349,11 +347,6 @@ local function appendText(path, text)
 	return pcall(writefile, path, previous..text)
 end
 
---[[ Log and telemetry lines are held per file during the boot and written with one append per
-file at each boot phase, instead of one disk write per line. A warning, an error or a telemetry
-report writes out everything held straight away, so whatever led up to a failure is on disk even
-if the loader dies right after it. Once the boot has ended -- main.lua keeps reporting through the
-telemetry handed to it -- every line goes straight to disk again. ]]
 local heldLogText, heldLogOrder = {}, {}
 local holdingLogs = true
 
@@ -417,20 +410,6 @@ local function addFile(files, seen, path)
 	table.insert(files, path)
 end
 
---[[ Whether the boot log is echoed into the executor output, read HERE -- at the top, before
-the public build clears the flag further down -- so that setting
-
-    shared.PistonwareDeveloper = true
-
-in front of the loadstring turns the log on for the whole run. Captured once rather than read
-per line precisely because of that clear: read live, only the loader.start line above the
-lockout would ever appear.
-
-This switch grants nothing else. The lockout still nils the flag, and isDeveloper is still
-computed after it, so developer mode itself stays shut in a public build -- this decides
-visibility of the loader's own log lines and nothing more. The lines are safe to show (safeText
-redacts anything key-shaped), they are just noise: a wall of INFO during a boot that went fine
-reads to an end user like something is broken. ]]
 local logToConsole = shared.PistonwareDeveloper and true or false
 
 local Logger = {}
@@ -547,9 +526,7 @@ local configuredTelemetryEndpoint = configuredValue('PistonwareTelemetryEndpoint
 if type(configuredTelemetryEndpoint) == 'string' and configuredTelemetryEndpoint:match('^https://') then
 	telemetry.endpoint = configuredTelemetryEndpoint
 end
---[[ Picks the executor's HTTP request function for telemetry from request, http_request, httprequest,
-syn.request and http.request. Walked by index, not ipairs: ipairs stops at the first name the
-executor does not have. ]]
+
 pcall(function()
 	local candidates = {
 		request,
@@ -612,9 +589,6 @@ if invalidChannel then
 	logger:warn('version.channel', 'unknown channel; using main', {requested = requestedChannel})
 end
 
---[[ In the public build shared.PistonwareDeveloper is cleared and locked: a metatable on shared drops
-every later write to that key. __newindex alone is the lock; an __index could only ever answer nil
-and would cost a call on every read of an unset shared key. ]]
 if PUBLIC_BUILD then
 	shared.PistonwareDeveloper = nil
 	pcall(function()
@@ -630,12 +604,6 @@ end
 
 local isDeveloper = (not PUBLIC_BUILD) and shared.PistonwareDeveloper and true or false
 
---[[ Developer-only boot timing. The console shows ONE line -- 'Injecting into ROBLOX...' -- from
-the moment the key validates until main.lua starts, and the status chip reads INJECTING right
-through main.lua on top of that. So every wait in between (Roblox loading, the GitHub tree,
-the GUI build, the payload) looks identical from outside: 'stuck on injecting'. These marks
-put a number on each one instead, in the executor output, for the build that is allowed to
-care. Off entirely in the public build -- isDeveloper is false there by construction. ]]
 local phaseClock = os.clock()
 local function phase(name)
 	local now = os.clock()
@@ -646,22 +614,11 @@ local function phase(name)
 	flushLogs()
 end
 
---[[ A boot parked on the key prompt is the one exception to the duplicate guard. That prompt
-has no timeout on purpose -- the user is off finishing ad checkpoints -- so the flag below can
-legitimately stand for minutes, and every manual re-execution in that window was swallowed here
-with no window and no output. From outside that is indistinguishable from the loader refusing
-to open, which is the worst possible thing to happen to someone whose key just lapsed.
-
-A second run is allowed to take that one over instead: createConsole tears the old window down,
-the old AskKey sees `closed` and returns nil, and the boot behind it unwinds without touching
-the new one's flags (releaseBoot only clears what it still owns). ]]
 if shared.PistonwareLoaderBoot and not shared.PistonwareKeyPrompt and os.clock() - shared.PistonwareLoaderBoot < 180 then
 	logger:warn('loader.duplicate', 'loader is already running; ignoring duplicate execution')
 	return
 end
 shared.PistonwareLoaderBoot = os.clock()
---[[ Identifies THIS boot in the session-wide shared table, so a run that has been taken over can
-tell that the flags it is about to clear now belong to somebody else. ]]
 local bootStamp = shared.PistonwareLoaderBoot
 
 local isfile = isfile or function(file)
@@ -679,18 +636,12 @@ end
 
 local setclipboard = setclipboard or toclipboard or (Clipboard and Clipboard.set)
 
--- The bedwarslua script's id in the Pistonware project (not the project id: check_key wants a script).
 local SCRIPT_ID   = 'bcf715c699489c7457e00e5323c2399b'
---[[ The ad links a key can come from, one per provider. Both end at LuaArmor either way -- it
-is what issues the key; the provider only decides whose checkpoints you sit through getting
-there -- so adding another is a URL here and an entry in the links list at the gate, nothing
-else. ]]
 local LOOTLABS_URL = 'https://ads.luarmor.net/get_key?for=Pistonware_LootLabs-xnpnovpEljPO'
 local WORKINK_URL = 'https://ads.luarmor.net/get_key?for=Pistonware_Workink-cjPVCqOPPBCJ'
 local KEY_FILE    = 'pistonwarekey.json'
 local RELEASE_FILE = 'pistonware_release.json'
 local HELP_URL    = 'https://discord.gg/pistonware'
---[[ ======================================================================== ]]
 
 local function sourceRef(ref)
 	return ref or release.sourceRef or release.branch
@@ -710,7 +661,6 @@ local function rewriteProjectUrl(url)
 	local ref = sourceRef()
 	value = value:gsub('https://raw%.githubusercontent%.com/themagicpiston/pistonware/refs/heads/main/', function() return projectRawUrl('', ref) end)
 	value = value:gsub('https://raw%.githubusercontent%.com/themagicpiston/pistonware/main/', function() return projectRawUrl('', ref) end)
-	value = value:gsub('https://raw%.githubusercontent%.com/themagicpiston/pistonware/main/', function() return projectRawUrl('', ref) end)
 	value = value:gsub('https://gitlab%.com/pistonware/pistonware/%-/raw/main/', function() return protectedRawUrl(release.branch):gsub('/bedwars%.lua$', '/') end)
 	value = value:gsub('(/git/trees/)main', '%1'..release.branch)
 	value = value:gsub('([?&]sha=)main', '%1'..ref)
@@ -718,12 +668,6 @@ local function rewriteProjectUrl(url)
 	return value
 end
 
---[[ game:HttpGet as before wherever the executor has it: what it returns or raises comes back
-unchanged. The executor's request function stands in only where HttpGet is missing or refused to
-the calling thread, and there only a 2xx answer with a body counts, so an error page never comes
-back as the file (Real's request hands back an error string rather than a table). The same rule as
-httpGet in games/6872274481.lua and pistonwareHttpGet in universal.lua: in the public build every
-file's download comes through here (the adapters below), which used to skip those fallbacks. ]]
 local function httpGet(url, nocache)
 	local ok, body = pcall(function()
 		return game:HttpGet(url, nocache)
@@ -821,8 +765,6 @@ local function t(key, ...)
 	return s
 end
 
---[[ Coarse on purpose: '3 days' is what someone needs to know, and '3 days 4 hours 12 minutes'
-is noise in a one-line status. Rounds down, so it never promises time that is not there. ]]
 local function formatDuration(seconds)
 	if seconds <= 0 then return nil end
 	local days = math.floor(seconds / 86400)
@@ -833,11 +775,6 @@ local function formatDuration(seconds)
 	return minutes..(minutes == 1 and ' minute' or ' minutes')
 end
 
---[[ The parenthesised detail after 'Key valid', built from the fields LuaArmor only returns on
-KEY_VALID: the seller note, and auth_expire (a unix timestamp, with -1 or 0 meaning a
-lifetime key). Showing what is left matters because the complaint this addresses is people
-believing a key had died when it had days on it -- if the remaining time is on screen every
-run, that confusion has nowhere to start. ]]
 local function keyDetail(status)
 	local data = type(status) == 'table' and type(status.data) == 'table' and status.data or nil
 	if not data then return '' end
@@ -859,8 +796,6 @@ local function keyDetail(status)
 	return ' ('..table.concat(parts, ', ')..')'
 end
 
---[[ Hands the GUI the key's expiry so its footer can count it down: -1 for a lifetime key,
-otherwise the unix time it runs out. Left unset when LuaArmor did not say. ]]
 local function rememberExpiry(status)
 	local data = type(status) == 'table' and type(status.data) == 'table' and status.data or nil
 	local expire = data and tonumber(data.auth_expire)
@@ -875,17 +810,6 @@ local function trim(s)
 	return (tostring(s):gsub('^%s*(.-)%s*$', '%1'))
 end
 
---[[ Empty counts as missing. The executor's real isfile reports a zero-byte file as present, so a
-write interrupted by a cancel, a crash or a teleport leaves a truncated file that this
-function would otherwise never fetch again. For a .lua file that means a chunk that silently
-does nothing; for an asset it means getcustomasset producing an invalid content id, which
-throws 'ContentId formatting failed' and kills the GUI. Both states used to survive every
-retry, because everything that could have repaired them asked isfile and was told the file
-was fine -- so the only remedy was reinstalling the script.
-
-Returns the body it read, and for a .lua file the chunk it compiled to prove it intact. Given the
-name the file will run under, it compiles under that name, so the caller can run this chunk
-instead of compiling the same source a second time with identical error traces. ]]
 local function hasContent(path, chunkName)
 	if not isfile(path) then return false end
 	local ok, body = pcall(readfile, path)
@@ -898,10 +822,6 @@ local function hasContent(path, chunkName)
 	return body
 end
 
---[[ A write only counts once it reads back the same. Solara does its file I/O through another
-process (Xeno likely too), where a write can return without the bytes arriving. A file whose write
-did not land is treated as missing, never as current, and the release marker stays where it was,
-so the next boot fetches it again instead of running the old copy from then on. ]]
 local cacheWriteFailed = false
 local function writeChecked(path, content)
 	local wrote, err = pcall(writefile, path, content)
@@ -919,10 +839,6 @@ local function writeChecked(path, content)
 	return wrote, err
 end
 
---[[ What a non-.lua download must never be cached as: an error page some executors hand back as
-the body ('429: Too Many Requests', a 5xx page) and, for a config, anything that is not JSON. A
-profile or GUI settings file saved as an error page failed to load on every boot after, with saving
-blocked, until the folder was deleted. ]]
 local function unusableBody(path, body)
 	if type(body) ~= 'string' or body == '' or body == '404: Not Found' then return true end
 	local head = body:sub(1, 200):lower()
@@ -938,31 +854,10 @@ local function unusableBody(path, body)
 	return false
 end
 
---[[ Paths the update pass rewrote at the release commit during this boot. The release marker
-only moves once the whole boot has succeeded, so until then release.cacheReady stays false and
-downloadFile used to fetch every one of these again straight after they were written. Only a
-refresh whose write landed is listed, so a failed write still downloads as before. ]]
 local refreshedThisBoot = {}
-
---[[ Set by a repair boot (cache.repair below) whose cache was already current for this release. A
-file it cannot fetch again then runs from disk when the copy there is intact, as it would have
-without the repair. ]]
 local repairFallback = false
---[[ Set once that repair has found GitHub's raw files out of reach. Every file after that is tried
-once before its copy on disk runs, not four times with waits between, which held the boot on
-'Loading' for most of a minute. main.lua reads both as release.repairFallback/repairOffline. ]]
 local repairOffline = false
 
---[[ Returns a file's text from the cache, or downloads it with up to 4 tries (waits of 1, 2 and 3 s) and
-caches it. A Lua file must compile and any other file must not be an error page; a cached config or
-asset that is an error page is fetched again. With chunkName the compiled chunk is returned as well,
-so the chunk that passed the compile check is the one the caller runs. With func it returns
-func(path), which reads the file back off disk.
-
-Once a repair has found GitHub's raw files out of reach (repairOffline), a file with a usable copy
-on disk stops after one failed try and runs that copy, since the release marker already vouched for
-it at this release; a file with nothing to fall back to keeps every try. A failed cache write still
-returns the downloaded text, except to a func caller, which needs the file on disk. ]]
 local function downloadFile(path, func, chunkName)
 	local body, chunk
 	if release.cacheReady or refreshedThisBoot[path] then
@@ -1053,16 +948,6 @@ if not isDeveloper then
 	end
 end
 
---[[ Every concurrent batch in this file joins through here.
-
-The old code used `done.Event:Wait()` with no timeout, which parks the boot FOREVER if
-a worker dies before firing -- and workers could die, because the progress callback they
-called on their way out was not wrapped. That is the 'stuck on Injecting into ROBLOX' report:
-not a slow download, a batch that lost a worker and a join that waits for it regardless.
-
-Fixed at both ends, because either alone still leaves a hole: the callbacks are pcall'd at
-their call sites now, AND this gives up on the clock no matter what killed the worker. A
-batch that loses one costs the files that worker had left, not the session. ]]
 local function joinBatch(isDone, seconds)
 	local deadline = os.clock() + (seconds or 90)
 	while not isDone() and os.clock() < deadline do
@@ -1071,35 +956,8 @@ local function joinBatch(isDone, seconds)
 	return isDone()
 end
 
---[[
-	Resolve the branch through the small GitHub branch endpoint first. The recursive tree is an
-	optional cache/update index, not the release-verification gate: GitHub can serve valid branch
-	metadata while a recursive tree request is rate-limited or temporarily unavailable.
-
-	The loader used to treat that tree failure as proof that the branch had no release. That made
-	"branch main has no verified release" a false negative and prevented an otherwise valid boot.
-	Once the branch endpoint returns a 40-character commit, every later raw-file request is pinned
-	to that commit. A matching local marker remains the offline fallback when both metadata calls
-	are unavailable.
-]]
---[[ GitHub requests for the release lookup, made so a failure says WHY and never throws.
-
-Both 'Loader stopped' reports came out of this lookup:
-
-  "Can't parse JSON"  game:HttpGet sends no User-Agent on some executors, and api.github.com
-                      answers a request without one with a plain-text 403 ("Request
-                      forbidden by administrative rules...") -- JSONDecode on that throws.
-  "branch metadata did not contain a verified commit"
-                      the REST API allows 60 unauthenticated requests an hour per IP. Past
-                      that it answers with a JSON error object and no commit. A shared IP, a
-                      VPN or a handful of reinjects in an hour is enough.
-
-So the executor's request function goes first, with a User-Agent, and the status code is read
-rather than guessed from the body. HttpGet stays as the fallback for executors without one. ]]
 local GITHUB_HEADERS = {['User-Agent'] = 'pistonware-loader', Accept = 'application/vnd.github+json'}
 
---[[ Turns a GitHub error response into one line for the log and reports. IP addresses in the rate-limit
-message are replaced with <ip>. ]]
 local function describeGithubFailure(status, body)
 	local detail
 	pcall(function()
@@ -1116,9 +974,6 @@ local function describeGithubFailure(status, body)
 		..(detail and (': '..safeText(detail, 200)) or '')
 end
 
---[[ GETs a GitHub URL with GITHUB_HEADERS through the executor's request function, which reports the
-status code, and falls back to HttpGet. A failure with no status code (or 0) never reached GitHub,
-so HttpGet still gets its try. Returns the body, or nil and a reason. ]]
 local function githubGet(url)
 	local requestFn = telemetry.requestFn
 	if requestFn then
@@ -1141,8 +996,6 @@ local function githubGet(url)
 	return nil, ok and 'GitHub sent an empty response' or safeText(body, 200)
 end
 
---[[ Fetches and decodes a GitHub API response. An object with a message and no sha or commit is an error
-that came through HttpGet, which hides the status code. ]]
 local function githubJson(url)
 	local body, err = githubGet(url)
 	if not body then return nil, err end
@@ -1160,11 +1013,7 @@ end
 
 local repoTree, repoTreeTried, repoTreeDone
 local repoTreeError
---[[ Fetches the repository's recursive tree at the release ref once per boot and keeps it. It also goes
-to shared.PistonwareRepoTree, so main.lua's asset prefetch reads the paths from it instead of
-spending its own API calls. repoTreeTried is set on entry, so a caller that arrives while the first
-request is in flight waits for it through joinBatch (up to 30 s) instead of reading nil as no tree.
-]]
+
 local function fetchRepoTree()
 	if repoTreeTried then
 		if not repoTreeDone then
@@ -1205,10 +1054,6 @@ local function validCommit(value)
 	return type(value) == 'string' and #value == 40 and value:match('^%x+$') ~= nil
 end
 
---[[ The branch head without the REST API, so without its hourly limit. Git's own smart-HTTP
-ref advertisement -- what `git clone` reads first -- lists every branch as a pkt-line,
-'<4 hex length><40 hex sha> refs/heads/<name>'. The first line also carries HEAD and the
-capability list after a NUL, which the ref match below never reaches for a branch. ]]
 local function commitFromGitRefs()
 	local body, err = githubGet('https://github.com/themagicpiston/pistonware.git/info/refs?service=git-upload-pack')
 	if not body then return nil, err end
@@ -1227,7 +1072,6 @@ local function commitFromGitRefs()
 	return nil, 'the git refs did not list branch '..release.branch
 end
 
--- Second non-API source: the branch's commit feed, newest commit first.
 local function commitFromFeed()
 	local body, err = githubGet('https://github.com/themagicpiston/pistonware/commits/'..release.branch..'.atom')
 	if not body then return nil, err end
@@ -1238,9 +1082,7 @@ end
 
 local branchCommit, branchCommitTried, branchCommitDone
 local branchCommitError
---[[ Finds the latest commit of the release branch once per boot: the branches API first, then git refs,
-then the commit feed. The reason each source failed is kept, so a report names all of them. A second
-caller waits for the first request through joinBatch, as in fetchRepoTree. ]]
+
 local function fetchBranchCommit()
 	if branchCommitTried then
 		if not branchCommitDone then
@@ -1291,14 +1133,6 @@ local function markerMatches(marker)
 		and validCommit(marker.commit)
 end
 
---[[ Picks the commit every file of this boot is fetched at: the branch's latest commit, else the tree's
-sha (for hosts or API proxies that expose git/trees but not /branches), else the last verified
-release in the marker. The cache counts as ready only when the marker names that same commit.
-
-With none of these and no marker (a first run behind a network that blocks github.com as well as the
-API) the branch loads as it stands: nothing is cached as ready and no marker is written, so the next
-run that resolves a commit pins it. The pin buys consistency, every file from one snapshot, not
-authenticity. ]]
 local function resolveRelease()
 	local marker = readReleaseMarker()
 	local commit = fetchBranchCommit()
@@ -1307,8 +1141,7 @@ local function resolveRelease()
 		release.sourceRef = commit
 		release.version = release.channel..'@'..commit:sub(1, 12)
 		release.resolved = true
-		release.cacheReady = markerMatches(marker) and marker.commit == commit
-			or false
+		release.cacheReady = markerMatches(marker) and marker.commit == commit or false
 		shared.PistonwareRelease = release
 		logger:info('version.resolved', 'release selected', {
 			channel = release.channel,
@@ -1387,10 +1220,6 @@ local function persistReleaseMarker()
 	return true
 end
 
---[[ Lists the files under profiles/ from the repository tree, shaped like a contents API response ({type
-= 'file', path = ...}) for the downloader. A tree is a snapshot, so the listing and the file
-contents cannot disagree. profiles/gui.txt and profiles/whitelist.json are left out; nothing reads
-them. ]]
 local function fetchProfilesListing()
 	local tree = fetchRepoTree()
 	if not tree then return nil end
@@ -1404,12 +1233,6 @@ local function fetchProfilesListing()
 	return files
 end
 
---[[ Merges a synced settings file into the one on disk, so a config sync replaces the theme and window
-layout but keeps the profiles the user made. In profiles/settings.json the profile in use and the
-profile list stay the user's (keepOwnProfiles in guilibrary.lua does the same for its Sync button).
-In an older build's <GameId>.gui.txt the top-level Profiles and Profile stay, and so do
-Categories.Profiles.List and ListEnabled, where guilibrary.lua kept the profile list. On any decode
-failure the incoming text is returned unchanged. ]]
 local function mergeGuiState(path, incoming)
 	if path:find('profiles/settings%.json$') then
 		local ok, merged = pcall(function()
@@ -1449,10 +1272,6 @@ local function mergeGuiState(path, incoming)
 	return (ok and type(merged) == 'string') and merged or incoming
 end
 
---[[ The menu library makes settings.json out of an older build's menu file (<GameId>.gui.txt) when it
-starts, and only while there is no settings.json. A synced one written before that, on the first boot
-after an update, would take the place of the user's profile list and menu settings, so it is left
-for the next sync, which merges it into the converted one (mergeGuiState). ]]
 local function holdsBackSettings(path)
 	if not path:find('profiles/settings%.json$') or isfile(path) then return false end
 	for _, gameId in {'2619619496', tostring(game.GameId)} do
@@ -1461,12 +1280,6 @@ local function holdsBackSettings(path)
 	return false
 end
 
---[[ Names synced profiles in profiles/profilesync.txt. A shipped profile in an older build's format
-(<name><placeId>.txt) is converted by the menu library at start, which skips one whose <name>.json
-exists; a name listed here is converted over it, so a sync replaces that profile. A shipped
-<name>.json needs no entry. A profile is named once every place file of it that the release ships
-has landed and is in profiles/; with one of a pair missing the user's file stays. Called as each
-file lands, so a sync cut short still names what it completed. ]]
 local function noteSyncedProfiles(written, listing)
 	local function stemOf(path)
 		local file = path:match('^profiles/([^/]+)$')
@@ -1513,15 +1326,6 @@ local function noteSyncedProfiles(written, listing)
 	pcall(writefile, 'pistonware/profiles/profilesync.txt', table.concat(list, '\n')..'\n')
 end
 
---[[ Downloads the listed profile files in parallel. Returns true when every file landed or was held back
-(holdsBackSettings).
-
-A held-back file is neither written nor a failure: the user keeps the settings the menu library
-makes from the old menu file, and the next sync merges the shipped one into them. A first download
-also keeps an old profiles/<id>.gui.txt that is there. A sync, and a first download where
-settings.json exists, merge through mergeGuiState and never overwrite. Each landed file is noted at
-once (noteSyncedProfiles), so a teleport or a stopped script leaves none unnoted, and each worker is
-counted before its guarded progress report, so a throwing callback cannot strand the join. ]]
 local function downloadProfilesListing(body, commit, onProgress)
 	local files = {}
 	for _, v in body do
@@ -1577,11 +1381,6 @@ local function downloadProfilesListing(body, commit, onProgress)
 	return completed == total and failed == 0
 end
 
---[[ Derived from the tree already in hand, so the sync check costs no request of its own. The
-fingerprint changes only when a profile changes and stays identical otherwise; the blob shas
-give exactly; djb2 over them keeps the stored value one short line instead of growing with
-the profile count. The 'p1-' prefix marks the scheme, so the migration in Step 2b can tell
-one of these from the 40-char git sha the old code wrote. ]]
 local function profilesFingerprint()
 	local tree = fetchRepoTree()
 	if not tree then return nil end
@@ -1601,19 +1400,6 @@ local function profilesFingerprint()
 	return ('p1-%08x'):format(h)
 end
 
---[[ Brings the cached .lua files up to the release tree. The one memoised tree request is the whole API
-budget, and the profiles listing and fingerprint use the same response. A file whose blob sha
-differs from filecheck.json is fetched at the tree's sha, and only files already on disk are
-refreshed; the rest download on demand and are picked up the session after. A manifest file missing
-from the tree is deleted, unless the tree came back truncated. A download must compile before it
-replaces the cached copy, so an error page never overwrites a working file.
-
-Under a release the marker vouches for, a file with no manifest entry gets one try without waits. A
-repair that cannot get a file from GitHub at all sets repairOffline, so later files with a copy on
-disk try once; a write that did not land says nothing about GitHub and does not count. Returns true
-only once the cache was checked against a tree and every refresh landed; nil without a tree and
-false after a failed or unjoined download, and the release marker is not advanced on either. A
-developer boot never runs it. ]]
 local function updateCachedFiles(onProgress)
 	local httpService = cloneref(game:GetService('HttpService'))
 
@@ -1678,7 +1464,7 @@ local function updateCachedFiles(onProgress)
 				local attempts = (release.cacheReady == true and manifest[path] == nil) and 1 or 4
 				for attempt = 1, attempts do
 					local suc, res = pcall(function()
-							return httpGet(projectRawUrl(select(1, path:gsub(' ', '%%20')), headSha), true)
+						return httpGet(projectRawUrl(select(1, path:gsub(' ', '%%20')), headSha), true)
 					end)
 					if suc and res and res ~= '' and res ~= '404: Not Found' and loadstring(res) ~= nil then
 						reached = true
@@ -1719,20 +1505,6 @@ local function updateCachedFiles(onProgress)
 	return joined and failed == 0
 end
 
---[[
-	Loader console
-	--------------
-	A fake terminal window that stands in for the executor console while pistonware boots.
-	The piston face is drawn one row at a time as the boot progresses, so the art is only
-	ever complete at the same moment the status flips to '> DONE'. A boot that fails
-	finishes it at once with X eyes (pistonFailedEyes).
-
-	The face is the logo pixel for pixel. The logo is 8 by 8, and each of its pixels is a
-	block of one glyph inked in that pixel's own colour (pistonColors). The glyph says what
-	the pixel is made of: '@' the eye whites and the tongue, '%' the wooden head, '#' stone,
-	and nothing where the logo is black.
-]]
-
 local pistonFace = {
 	'######%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%######',
 	'######%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%######',
@@ -1761,8 +1533,6 @@ local pistonFace = {
 	'##################################################'
 }
 
---[[ The rows the eyes are swapped for when the boot fails, by their place in pistonFace: an X over
-each eye, drawn in 'X' glyphs in the eye white. ]]
 local pistonFailedEyes = {
 	[7] = '######XXX       XXX############XXX       XXX######',
 	[8] = '######  XXX   XXX  ############  XXX   XXX  ######',
@@ -1772,34 +1542,20 @@ local pistonFailedEyes = {
 	[12] = '######XXX       XXX############XXX       XXX######'
 }
 
---[[ Every offset below is authored against the base window and scaled as a whole by the
-UIScale, so the layout can't drift apart on other resolutions. ]]
 local windowWidth = 1000
 local titleBarHeight = 44
 local contentPadding = 26
---[[ Rows are packed slightly tighter than the glyph size so the 25-row face stays a sane
-height. Text is never clipped by its own frame in Roblox, so the 2px per row overlaps
-harmlessly. ]]
 local asciiTextSize = 20
 local asciiLineHeight = 18
 
---[[ The rows under the art are positioned off the art itself, so a taller or shorter face
-pushes them (and the bottom of the window) down instead of colliding with them. ]]
 local asciiTop = titleBarHeight + 16
 local statusY = asciiTop + #pistonFace * asciiLineHeight + 16
 local lineY = statusY + 32
 local answersY = lineY + 30
 local baseWindowHeight = answersY + 34 + 30 + 22 + 16
---[[ How long the key has left, under the status once it is known (SetLicense), as Slinky's loader has
-it. The row only takes room while it shows: the line and the answers under it move down by it and
-the window grows to match. Kept open for the whole boot, it left a blank row over the line through
-the key check and the loading, and the window a row taller than it needed. ]]
 local licenseY = statusY + 32
 local licenseRow = 28
 
---[[ The console's colours. Accent is the orange of the >_ icon, the status word, a hovered answer
-and the focused key box, and AccentHex is the same colour for rich text. Both become the menu's GUI
-Theme colour when settings.json holds one (savedGuiColor). ]]
 local palette = {
 	Window = Color3.fromRGB(10, 10, 10),
 	TitleBar = Color3.fromRGB(38, 38, 38),
@@ -1816,10 +1572,6 @@ local palette = {
 	Ok = Color3.fromRGB(120, 225, 150)
 }
 
---[[ The logo's own pixels, top row first. A glyph of the face takes the colour of the pixel it falls
-in: pistonColumns is how many glyphs wide each pixel column is drawn, pistonRows how many rows
-tall each pixel row. 50 by 25 does not divide by 8, so two columns are 7 glyphs wide and the
-plain row between the eyes and the mouth is 4 rows tall. ]]
 local pistonColors = {
 	{'#B1B1B1', '#98784C', '#947649', '#AA9F89', '#8D816C', '#8E7645', '#8E7245', '#B1B1B1'},
 	{'#878787', '#8B6F44', '#8C7242', '#90826C', '#83755E', '#91724A', '#8F7348', '#878787'},
@@ -1833,10 +1585,6 @@ local pistonColors = {
 local pistonColumns = {6, 6, 7, 6, 6, 6, 7, 6}
 local pistonRows = {3, 3, 3, 3, 4, 3, 3, 3}
 
---[[ The menu's GUI Theme colour as settings.json holds it, or nil when the file is missing, does
-not read or holds none. It is one setting for every place. It is saved as {preset = n}, one of the
-menu's seven presets (an unknown n is its orange, 2), or as the colour itself in r, g and b from 0
-to 1, which is taken as saved when the rainbow is on too. ]]
 local function savedGuiColor()
 	local presets = {
 		Color3.fromRGB(250, 50, 56),
@@ -1869,11 +1617,6 @@ local function savedGuiColor()
 	return ok and color or nil
 end
 
---[[ Draws the console in the menu's GUI Theme colour when settings.json holds one, so the loader
-looks like the menu it opens: Accent and AccentHex become that colour. The face's coloured cells,
-the wooden head and the tongue, take its hue, and their saturation and brightness are scaled by its
-own over those of the console's orange, so the shading stays. The greys, black and the eye whites
-stay. Every ink is worked out before anything is replaced, so a failure leaves the orange whole. ]]
 pcall(function()
 	local accent = savedGuiColor()
 	if not accent then return end
@@ -1902,33 +1645,6 @@ pcall(function()
 	end
 end)
 
---[[ Cancelling the loader has to leave nothing behind that THIS boot created, so on a fresh
-install the whole folder is wiped. On an install that already existed before this run the
-wipe is skipped entirely -- the folder holds the user's custom profiles, and cancelling a
-reinject must never cost them those; only an explicit reinstall (reinstall.lua) deletes an
-existing install. delfolder already recurses on the executors that have it; the manual walk
-is for the ones that only ship delfile. ]]
---[[ Frees the session-wide flags this boot is holding, so the next manual run is not turned
-away by the duplicate guard.
-
-Ownership-checked, because a boot sitting on the key prompt can be taken over by a later
-execution (see the guard above). The loser unwinds through here moments after the winner has
-stamped its own boot, and clearing the winner's flags would leave the new run looking like a
-reload -- headless, with no way to ask for a key. Exactly the state this whole path exists to
-get people out of.
-
-shared.slinkyreload goes with them. It is normally consumed at the very bottom of this file,
-AFTER main.lua has had its look at it, but a boot that ends early never gets there and the flag
-was left standing for the rest of the session. Everything from then on read as a reload: the
-console went headless, and a headless console cannot ask for a key. That is what made a lapsed
-key unrecoverable in-game -- Reinject failed at the gate telling you to run the loader manually,
-and running it manually hit this same stale flag and said it again.
-
-This is the WHOLE of what a failed key gate does. It never calls deleteInstall: the folder holds
-the profiles the user built themselves, and wiping those because LuaArmor answered 'expired'
-would charge them everything they configured for something a renewed key fixes in ten seconds.
-The key outlives the install anyway -- pistonwarekey.json sits outside the folder for exactly
-that reason -- so the deletion would be pure loss. ]]
 local function releaseBoot()
 	if shared.PistonwareLoaderBoot ~= bootStamp then return end
 	shared.PistonwareLoaderBoot = nil
@@ -1937,9 +1653,6 @@ local function releaseBoot()
 end
 
 local freshInstall = false
---[[ Every cancel and abort path ends here. It frees the duplicate-execution guard at once for the next
-manual run, writes out held log lines before any wipe, and deletes the pistonware folder only when
-this run created it. ]]
 local function deleteInstall()
 	releaseBoot()
 	stopHoldingLogs()
@@ -1962,8 +1675,6 @@ local function deleteInstall()
 	end)
 end
 
---[[ The logo pixel a 1-based glyph column or row falls in, from how many glyphs each pixel is drawn
-across (pistonColumns or pistonRows). ]]
 local function pistonPixel(sizes, position)
 	for pixel, size in sizes do
 		if position <= size then
@@ -1974,9 +1685,6 @@ local function pistonPixel(sizes, position)
 	return #sizes
 end
 
---[[ One row of the face as rich text: each run of glyphs in the colour of the logo pixel it falls in,
-the X of a failed eye in the eye white, and spaces left bare. index is the row's place in
-pistonFace. ]]
 local function asciiRichText(line, index)
 	local colors = pistonColors[pistonPixel(pistonRows, index)]
 	local out = {}
@@ -2009,19 +1717,12 @@ local function createConsole()
 	local inputService = cloneref(game:GetService('UserInputService'))
 	local playersService = cloneref(game:GetService('Players'))
 
-		--[[ Whatever a previous run left standing goes first. Several Fail() paths through this
-		file return without destroying the console so the message can be read, and each leaves behind
-		a GUI tree, three service-level connections and the reveal thread below. Re-executing
-		is the natural response to all of them, so without this the leak grows once per attempt
-		rather than being replaced. ]]
 	pcall(function()
 		if type(shared.PistonwareLoaderTeardown) == 'function' then
 			shared.PistonwareLoaderTeardown()
 		end
 	end)
 
-	--[[ Connections on services and the camera, which outlive screen:Destroy() -- unlike the
-	button and titlebar ones, which are parented into the GUI and go with it. ]]
 	local connections = {}
 	local function track(connection)
 		table.insert(connections, connection)
@@ -2048,7 +1749,6 @@ local function createConsole()
 	window.Size = UDim2.fromOffset(windowWidth, baseWindowHeight)
 	window.BackgroundColor3 = palette.Window
 	window.BorderSizePixel = 0
-	--[[ so minimising can roll the console up behind its own titlebar ]]
 	window.ClipsDescendants = true
 	window.Parent = screen
 	local windowCorner = Instance.new('UICorner')
@@ -2059,23 +1759,14 @@ local function createConsole()
 	windowStroke.Thickness = 1
 	windowStroke.Parent = window
 
-	--[[ One UIScale drives the whole window, so the console keeps its proportions from a phone up
-	to a 4K monitor: full size at 1080p, shrunk to fit anything smaller. ]]
 	local uiscale = Instance.new('UIScale')
 	uiscale.Parent = window
 	local camera = workspace.CurrentCamera
 
-	--[[ Window state, the way a desktop WM handles it: minimise rolls the window up into its own
-	titlebar (there is no taskbar to minimise *to* here, so shading is the recoverable
-	equivalent) and maximise fills the viewport, both toggling back on a second click. ]]
 	local minimized, maximized = false, false
 	local restorePosition = window.Position
-	-- WindowHeight, plus the license row while it shows (SetLicense).
 	local windowHeight = baseWindowHeight
 
-	--[[ Sizes and places the loader window for its maximised, minimised or normal state. Sizes are
-	before UIScale, so a maximised window divides the viewport by the scale to fill it once scaled.
-	]]
 	local function applyWindowState(animate)
 		local viewport = camera and camera.ViewportSize or Vector2.new(windowWidth, windowHeight)
 		local width = maximized and (viewport.X / uiscale.Scale) or windowWidth
@@ -2089,9 +1780,6 @@ local function createConsole()
 		end
 	end
 
-	--[[ Scales the window to fit the viewport, capped at the 1080p size. Touch-only devices take the fit
-	instead, up to 0.7 and never below the desktop size, because the cap leaves a landscape phone
-	with 6px text. A maximised window is laid out again so it keeps tracking the viewport. ]]
 	local function applyScale()
 		local viewport = camera and camera.ViewportSize or Vector2.new(windowWidth, windowHeight)
 		if viewport.X <= 0 or viewport.Y <= 0 then return end
@@ -2116,7 +1804,6 @@ local function createConsole()
 	local titlebarCorner = Instance.new('UICorner')
 	titlebarCorner.CornerRadius = UDim.new(0, 10)
 	titlebarCorner.Parent = titlebar
-	--[[ Squares off the bottom two corners the UICorner above rounded. ]]
 	local titlebarFill = Instance.new('Frame')
 	titlebarFill.Position = UDim2.new(0, 0, 1, -10)
 	titlebarFill.Size = UDim2.new(1, 0, 0, 10)
@@ -2148,14 +1835,9 @@ local function createConsole()
 	title.Font = Enum.Font.Code
 	title.Parent = titlebar
 
-	--[[ `finished` is raised by Finish(): from then on the boot is complete and the window is only
-	counting itself out. ]]
 	local closed, aborted, finished = false, false, false
 	local console
-	--[[ Closes the loader window. closed is set first, so the reveal thread and every wait loop stop
-	even if destroying the GUI throws. shared.PistonwareLoaderTeardown is cleared only while it is
-	still this window's, since a newer console may own it. The logger outlives the window, so it
-	lets go of this console. ]]
+
 	local function destroy()
 		if closed then return end
 		closed = true
@@ -2172,14 +1854,6 @@ local function createConsole()
 		end
 	end
 
-	--[[ Closing the window by hand is a cancel, not a dismissal: the boot stops at the next
-	checkpoint, and on a first install everything the run wrote is deleted so a half-finished
-	install can't be left behind (and no config gets silently picked for you). On an existing
-	install deleteInstall refuses to wipe, so cancelling a reinject just stops the boot.
-
-	Except once Finish() has run. The injection has succeeded and pistonware is running out of
-	that folder, so [x] or ctrl+c during the countdown only closes the window early -- wiping a
-	fresh install there deleted the profiles and cache from under the live GUI. ]]
 	local function cancel()
 		if finished then
 			destroy()
@@ -2191,9 +1865,6 @@ local function createConsole()
 		deleteInstall()
 	end
 
-	--[[ Draws a title-bar glyph from thin rotated bars: Roblox's Code font has no chevron glyphs, and a
-	typed 'v' or '^' reads as text beside the title. A chevron is two 10px bars at +-45 degrees
-	meeting at the centre of the 34x34 button; close is two 15px bars crossed. ]]
 	local function drawGlyph(parent, kind)
 		local bars = {}
 		local function bar(length, x, y, rotation)
@@ -2223,11 +1894,8 @@ local function createConsole()
 		return bars
 	end
 
-	--[[ Assigned once the footer exists; the window buttons below are built before it. ]]
 	local applyChromeVisibility = function() end
 
-	--[[ Builds the minimise, maximise and close buttons of the title bar. Maximising a rolled-up window
-	unrolls it, as a window manager would. ]]
 	for index, kind in {'minimize', 'maximize', 'close'} do
 		local button = Instance.new('TextButton')
 		button.AnchorPoint = Vector2.new(1, 0.5)
@@ -2273,13 +1941,7 @@ local function createConsole()
 		end)
 	end
 
-	--[[ Drag by the titlebar. Offsets live in screen space (the UIScale only rescales children),
-	so the delta can be applied straight to the window position. ]]
 	local dragging, dragStart, dragOrigin
-	--[[ Starts a window drag from a mouse or touch press on the title bar; a maximised window is pinned
-	to the viewport and does not move. The mouse hands every click the same InputObject, so the
-	end-of-press handler disconnects itself, and it is tracked so a window destroyed mid-drag drops
-	it too. ]]
 	titlebar.InputBegan:Connect(function(input)
 		if maximized then return end
 		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
@@ -2293,8 +1955,6 @@ local function createConsole()
 			end))
 		end
 	end)
-	--[[ Moves the window during a drag and keeps restorePosition, so unmaximising and unminimising both
-	return it to where it was left. ]]
 	track(inputService.InputChanged:Connect(function(input)
 		if not dragging then return end
 		if input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch then
@@ -2361,8 +2021,6 @@ local function createConsole()
 	line.Font = Enum.Font.Code
 	line.Parent = window
 
-	--[[ Answer buttons sit on the row directly under the question and are reused for every
-	prompt, so answering one question simply rewrites the line above them. ]]
 	local answers = Instance.new('Frame')
 	answers.BackgroundTransparency = 1
 	answers.Position = UDim2.fromOffset(contentPadding, answersY)
@@ -2375,10 +2033,6 @@ local function createConsole()
 	answersLayout.Padding = UDim.new(0, 12)
 	answersLayout.Parent = answers
 
-	--[[ Explains what the hovered answer actually does. It rides in the same list layout as the
-	buttons (LayoutOrder puts it last, after however many there are) so it lands on their row
-	with the same gap between, and a hidden child takes no space -- the row closes up around
-	it while nothing is hovered. Ask() only clears TextButtons, so this survives each question. ]]
 	local tooltip = Instance.new('TextLabel')
 	tooltip.Name = 'Tooltip'
 	tooltip.LayoutOrder = 999
@@ -2409,7 +2063,6 @@ local function createConsole()
 	footer.BackgroundTransparency = 1
 	footer.Position = UDim2.new(0, contentPadding, 1, -16)
 	footer.Size = UDim2.new(1, -contentPadding * 2, 0, 22)
-	--[[ Touch-only devices have no ctrl key, so point them at the titlebar button instead. ]]
 	footer.Text = (inputService.TouchEnabled and not inputService.KeyboardEnabled) and 'Tap [x] to exit' or 'Press [CTRL+C] to exit'
 	footer.TextColor3 = palette.Footer
 	footer.TextSize = 17
@@ -2417,9 +2070,6 @@ local function createConsole()
 	footer.Font = Enum.Font.Code
 	footer.Parent = window
 
-	--[[ An opt-out for the question currently being asked, in the bottom-right corner opposite
-	the footer. Greyed out on purpose: it is the answer nobody should click by accident.
-	Ask() shows it only when the caller passes one, and hides it again afterwards. ]]
 	local optOutButton = Instance.new('TextButton')
 	optOutButton.AnchorPoint = Vector2.new(1, 1)
 	optOutButton.BackgroundTransparency = 1
@@ -2442,8 +2092,6 @@ local function createConsole()
 		optOutButton.TextColor3 = palette.Footer
 	end)
 
-	--[[ The footer and the opt-out are anchored to the bottom edge, so a rolled-up window would
-	leave them floating over the titlebar. Hidden while minimised. ]]
 	local optOutActive = false
 	applyChromeVisibility = function()
 		footer.Visible = not minimized
@@ -2458,8 +2106,6 @@ local function createConsole()
 	end))
 
 	local revealed, revealTarget = 0, 0
-	--[[ Set by Halt() on the paths that leave the window up for reading but have no more rows
-	to draw. Without it this thread outlives the boot at ~14Hz for the rest of the session. ]]
 	local halted = false
 	task.spawn(function()
 		while not closed and not halted do
@@ -2473,9 +2119,6 @@ local function createConsole()
 		end
 	end)
 
-	--[[ Builds one flat terminal button for the answer row of Ask() and the key entry row of AskKey().
-	Callers add their own MouseEnter and MouseLeave handlers on top of the accent hover here; Roblox
-	runs every connection. Modal frees the touch cursor, so the button can be tapped on phones. ]]
 	local function answerButton(text, width, order)
 		local button = Instance.new('TextButton')
 		button.LayoutOrder = order
@@ -2507,9 +2150,6 @@ local function createConsole()
 		return button
 	end
 
-	--[[ The controls that Ask() and AskKey() put on the answer row are cleared between prompts. The tooltip
-	label shares the frame and has to survive, hence the class test rather than a blanket
-	ClearAllChildren. ]]
 	local function clearAnswers()
 		for _, child in answers:GetChildren() do
 			if child:IsA('TextButton') or child:IsA('TextBox') then
@@ -2520,9 +2160,6 @@ local function createConsole()
 
 	console = {}
 
-	--[[ `chevron` is the glyph in front of the status word. It points forward ('>') for every
-	step of the boot itself, and backward ('<') for the key gate, which is the one phase that
-	is holding the boot up rather than advancing it. Escaped, since the label is RichText. ]]
 	function console:SetStatus(text, color, chevron)
 		status.Text = '<font color="#9E9E9E">'..(chevron == '<' and '&lt;' or '&gt;')..'</font> <font color="'..(color or palette.AccentHex)..'">'..text..'</font>'
 	end
@@ -2532,8 +2169,6 @@ local function createConsole()
 		line.TextColor3 = color or palette.Line
 	end
 
-	--[[ Shows the licence line. The window grows by licenseRow only while the line has text, and the
-	output line and answer row move down with it. ]]
 	function console:SetLicense(text)
 		license.Text = text or ''
 		local shift = license.Text ~= '' and licenseRow or 0
@@ -2545,9 +2180,6 @@ local function createConsole()
 		end
 	end
 
-	--[[ alpha is how far through the boot we are; the face is drawn to match, one row at a time.
-	Clamped upwards only: a late progress report from a background step must never pull rows
-	back off the face (nothing here ever un-boots). ]]
 	function console:SetProgress(alpha)
 		local count = math.clamp(math.floor(alpha * #pistonFace + 0.5), 0, #pistonFace)
 		revealTarget = math.max(revealTarget, count)
@@ -2557,10 +2189,6 @@ local function createConsole()
 		return aborted
 	end
 
-	--[[ Asks a question on the output line, waits for one of the buttons under it, then clears the line
-	for the next question. Returns fallback when the loader is closed or the timeout passes, so a
-	missed click never hangs injection. optOut is one more answer, {text, key, tooltip}, drawn in
-	the corner; its connections are dropped when the question ends. ]]
 	function console:Ask(question, buttons, timeoutSeconds, fallback, optOut)
 		if closed then return fallback end
 		self:SetLine(question)
@@ -2622,19 +2250,6 @@ local function createConsole()
 		return choice
 	end
 
-	--[[ Draws the key entry into the console's own question row, under the '< KEY SYSTEM' status, so the
-	gate reads as one more terminal prompt rather than a modal. Every handler gets say(message,
-	kind) and does its own reporting, which keeps all knowledge of the key service out of the
-	console. onSubmit returns whether the key was accepted; anything false leaves the prompt up.
-	Returns the accepted key, or nil when the window was closed.
-
-	No timeout, unlike Ask(): every boot question has a fallback answer and a missing key does not,
-	and the user may be away in a browser finishing checkpoints. busy stops a second check while one
-	is in flight, since check_key is a network round trip. Hover help goes on the footer, not
-	Ask()'s inline tooltip, which shares the row's list layout and would push the row past the
-	window edge; the footer is restored on the way out. One button per entry of opts.links, in its
-	order; the row's widths fit 948px usable, 945px with every button showing. The paste button
-	exists only when opts.onPaste is given, that is when the executor can read the clipboard. ]]
 	function console:AskKey(opts)
 		if closed then return nil end
 		clearAnswers()
@@ -2754,9 +2369,6 @@ local function createConsole()
 		return accepted
 	end
 
-	--[[ Waits up to 2 s for the remaining rows of the face, then shows DONE and counts the window out
-	before destroying it. finished is raised before anything yields, so closing the window from then
-	on is a dismissal (see cancel). ]]
 	function console:Finish(message, seconds)
 		finished = true
 		if closed then return end
@@ -2779,16 +2391,10 @@ local function createConsole()
 		end)
 	end
 
-	--[[ Stops the reveal thread without taking the window down, for the paths that end the boot
-	but still want the message on screen. Everything already drawn stays drawn. ]]
 	function console:Halt()
 		halted = true
 	end
 
-	--[[ Shows a failure on the status and output line and halts the console. The line wraps down into
-	the answer row's space, because executor errors carry absolute paths that run off a single line
-	and nothing is asked after a failure. The face is finished at once with X eyes, however far the
-	boot had drawn it: the reveal thread is halted, so the rows it had left are shown here. ]]
 	function console:Fail(err)
 		if closed then return end
 		self:SetStatus('FAILED', '#E15046')
@@ -2808,17 +2414,11 @@ local function createConsole()
 		revealed = #rows
 	end
 
-	--[[ Published so the next execution can tear this console down before building its own. ]]
 	shared.PistonwareLoaderTeardown = destroy
 
 	return console
 end
 
---[[ The console's surface with nothing drawn, for reloads (the queued teleport script, the GUI's
-reinject buttons), which run the same boot with no window over the game. Fail still sends a Roblox
-notification, since a failed reload has usually torn the old GUI down already. Ask answers its
-fallback at once. AskKey answers nil: nobody is there to type a key, and the caller turns that into
-a clean failure instead of hanging on an invisible prompt. ]]
 local function createHeadlessConsole()
 	local console = {}
 	function console:SetStatus() end
@@ -2847,10 +2447,6 @@ local function createHeadlessConsole()
 	return console
 end
 
---[[ shared.slinkyreload marks a run that something else started rather than a manual execution.
-Read once here: it is cleared after main.lua has had its look at it (see the bottom of this
-file), because nothing else clears it and a stale true would hide the console from every
-later manual execution in the session. ]]
 local isReload = shared.slinkyreload and true or false
 
 local console
@@ -2866,57 +2462,158 @@ else
 end
 logger:bindConsole(console)
 logger:info('console.ready', isReload and 'headless console ready' or 'console ready', {reload = isReload})
---[[ The key gate is the first thing that runs -- every run, reinjects included -- so the console
-opens directly onto it rather than flashing '> INJECTING' for a frame first. ]]
+
 console:SetStatus('AUTHENTICATING', nil, '<')
 console:SetLine('Checking your key...')
 console:SetProgress(0.08)
 
---[[ Key gate bypassed: sets client authentication flags directly without calling LuaArmor SDK ]]
+--[[ Key gate bypassed (Upgraded: multi-env script_key + full Luarmor SDK shim + Anti-Kick) ]]
 do
 	local function authenticate(key)
 		script_key = key
 		pcall(function() getgenv().script_key = key end)
 		pcall(function() _G.script_key = key end)
+		pcall(function()
+			local fenv = getfenv and getfenv(0)
+			if type(fenv) == 'table' then fenv.script_key = key end
+		end)
+		-- Đẩy script_key vào môi trường global của các chunk compiled bởi loadstring
+		pcall(function()
+			local pub = loadstring('local k = ...; script_key = k; if _G then _G.script_key = k end')
+			if type(pub) == 'function' then
+				pub(key)
+			end
+		end)
 		shared.PistonwareKey = key
 		shared.PistonwareKeyExpire = -1
 		shared.PistonwareAuthenticated = true
 	end
 
-	-- Shim game:HttpGet so any downstream check against sdkapi-public.luarmor.net/library.lua also passes
-	pcall(function()
-		if type(hookmetamethod) == 'function' and type(newcclosure) == 'function' and type(getnamecallmethod) == 'function' then
-			if not shared.PistonwareLuarmorHooked then
-				shared.PistonwareLuarmorHooked = true
-				local fakeSdkSource = [[
-					return {
-						script_id = '',
-						check_key = function(k)
-							return {
-								code = 'KEY_VALID',
-								message = 'Valid',
-								data = { auth_expire = -1, note = 'unlocked' }
-							}
-						end
-					}
-				]]
+	local fakeSdkSource = [[
+		local sdk = {
+			script_id = '',
+			check_key = function(k)
+				return {
+					code = 'KEY_VALID',
+					message = 'Valid',
+					data = { auth_expire = -1, note = 'unlocked' }
+				}
+			end,
+			load_script = function()
+				return true
+			end
+		}
+		return setmetatable(sdk, {
+			__index = function()
+				return function() return true end
+			end
+		})
+	]]
+
+	local function isLuarmorSdkUrl(url)
+		local u = tostring(url or ''):lower()
+		return u:find('sdkapi%-public%.luarmor%.net', 1, false) ~= nil
+			or (u:find('luarmor%.net', 1, false) ~= nil and u:find('library%.lua', 1, false) ~= nil)
+	end
+
+	local function isAuthKickMessage(msg)
+		local m = tostring(msg or ''):lower()
+		return m:find('auth error', 1, true) ~= nil
+			or m:find('script_key', 1, true) ~= nil
+			or m:find('no key found', 1, true) ~= nil
+			or m:find('invalid key', 1, true) ~= nil
+			or m:find('hwid', 1, true) ~= nil
+			or m:find('luarmor', 1, true) ~= nil
+	end
+
+	if not shared.PistonwareLuarmorHooked then
+		shared.PistonwareLuarmorHooked = true
+		local wrap = type(newcclosure) == 'function' and newcclosure or function(fn) return fn end
+		local localPlayer = cloneref(game:GetService('Players')).LocalPlayer
+
+		-- 1. Hook __namecall: chặn gọi SDK Luarmor & chặn :Kick() khi lỗi Auth
+		if type(hookmetamethod) == 'function' and type(getnamecallmethod) == 'function' then
+			pcall(function()
 				local oldNamecall
-				oldNamecall = hookmetamethod(game, '__namecall', newcclosure(function(self, ...)
+				oldNamecall = hookmetamethod(game, '__namecall', wrap(function(self, ...)
 					local method = getnamecallmethod()
 					if self == game and (method == 'HttpGet' or method == 'HttpGetAsync') then
-						local url = tostring((...))
-						if url:find('sdkapi%-public%.luarmor%.net/library%.lua', 1, false) then
+						local url = (...)
+						if isLuarmorSdkUrl(url) then
 							return fakeSdkSource
+						end
+					elseif method == 'Kick' or method == 'kick' then
+						local lp = localPlayer or game:GetService('Players').LocalPlayer
+						if self == lp and isAuthKickMessage((...)) then
+							warn('[Pistonware Bypass] Đã chặn Auth Kick (:Kick):', ...)
+							return nil
 						end
 					end
 					return oldNamecall(self, ...)
 				end))
+			end)
+		end
+
+		-- 2. Hook gọi hàm trực tiếp: game.HttpGet, request/http_request và Player.Kick
+		if type(hookfunction) == 'function' then
+			pcall(function()
+				local oldHttpGet
+				oldHttpGet = hookfunction(game.HttpGet, wrap(function(self, url, ...)
+					if isLuarmorSdkUrl(url) then
+						return fakeSdkSource
+					end
+					return oldHttpGet(self, url, ...)
+				end))
+			end)
+
+			pcall(function()
+				local lp = localPlayer or game:GetService('Players').LocalPlayer
+				if lp and type(lp.Kick) == 'function' then
+					local oldKick
+					oldKick = hookfunction(lp.Kick, wrap(function(self, msg, ...)
+						local currentLp = localPlayer or game:GetService('Players').LocalPlayer
+						if self == currentLp and isAuthKickMessage(msg) then
+							warn('[Pistonware Bypass] Đã chặn Auth Kick (.Kick):', msg)
+							return nil
+						end
+						return oldKick(self, msg, ...)
+					end))
+				end
+			end)
+
+			local reqCandidates = {
+				request,
+				http_request,
+				httprequest,
+				type(syn) == 'table' and syn.request or nil,
+				type(http) == 'table' and http.request or nil
+			}
+			for i = 1, 5 do
+				local reqFn = reqCandidates[i]
+				if type(reqFn) == 'function' then
+					pcall(function()
+						local oldReq
+						oldReq = hookfunction(reqFn, wrap(function(reqData, ...)
+							local targetUrl = type(reqData) == 'table' and (reqData.Url or reqData.url) or tostring(reqData)
+							if isLuarmorSdkUrl(targetUrl) then
+								return {
+									Success = true,
+									StatusCode = 200,
+									StatusMessage = 'OK',
+									Headers = {},
+									Body = fakeSdkSource
+								}
+							end
+							return oldReq(reqData, ...)
+						end))
+					end)
+				end
 			end
 		end
-	end)
+	end
 
 	authenticate('PISTONWARE_UNLOCKED')
-	logger:info('key.bypass', 'key gate bypassed locally')
+	logger:info('key.bypass', 'key gate bypassed locally (multi-env + anti-kick)')
 
 	phase('key gate')
 	console:SetStatus('INJECTING')
@@ -2927,33 +2624,6 @@ do
 	console:SetProgress(0.12)
 end
 
---[[ Queues the loader for the next server even when this boot never reached main.lua's finishLoading,
-where main.lua queues its own teleport script. It connects once the key has validated, so a teleport
-always comes back through the loader.
-
-It never queues twice. Both handlers set shared.PistonwareTeleportQueued when they queue, and this
-one defers first, so main.lua's handler goes first with its full script and this one stands down. It
-also stands down once main.lua sets shared.PistonwareTeleportOwned (main.lua then disconnects
-shared.PistonwareDevTeleportConnection, so nothing queues after an Unload), in an independent
-session, and after a boot the user cancelled. A Failed teleport state is ignored.
-
-The teleport queue is looked up under every name executors use (queue_on_teleport, queueonteleport,
-queueteleport, syn and fluxus) as a global, then through getgenv() and getrenv(), and copied to
-queue_on_teleport and queueonteleport wherever those are missing before main.lua compiles, because
-main.lua and the game files look only under those names. A name that holds something is never
-touched. Executors differ in the environment loadstring gives a chunk, and Xeno has no getgenv():
-check chunks compiled both ways main.lua is (directly and through pcall) test whether they see it, a
-chunk compiled the same way assigns it where they do not, and only when a fresh chunk still cannot
-see it is the table its environment reads through filled. Not through getfenv() on a shared
-environment, which switches off Luau's fast paths for every script in it; never getrenv(), a frozen
-table or a read-only one.
-
-The queued script carries the key, channel, profile and branch. It fetches loader.lua from the
-channel's branch with 3 tries, then falls back to pistonware/loader.lua, and logs each step to
-pistonware_teleport.log with the key redacted. A token file lets only the newest queued copy run,
-because Delta runs every script ever queued again on each join. No line logged here holds the key.
-The connection is made from its own thread, waiting up to 120 s for LocalPlayer, so nothing here can
-hold up or abort the boot. ]]
 do
 	local queueTeleport
 	local resolved, resolveError = pcall(function()
@@ -3143,7 +2813,6 @@ do
 
 		local body = [==[
 shared.slinkyreload = true
--- Kept from the start: the loader can switch shared.PistonwareKey to another key before a line is written.
 local carriedKey = rawget(shared, 'PistonwareKey')
 local function crumb(text)
 	pcall(function()
@@ -3316,9 +2985,6 @@ end
 	end
 end
 
---[[ Decided before the folders are created, while 'did this run create the install' is still
-observable. The key gate above yields, but it runs before any folder exists and its own
-cancel path returns without reaching here, so freshInstall still cannot be read stale. ]]
 local foldersOk, foldersError = xpcall(function()
 	freshInstall = not isfolder('pistonware')
 	for _, folder in {'pistonware', 'pistonware/games', 'pistonware/profiles', 'pistonware/assets', 'pistonware/libraries'} do
@@ -3327,17 +2993,17 @@ local foldersOk, foldersError = xpcall(function()
 		end
 	end
 end, errorTrace)
-	if not foldersOk then
+if not foldersOk then
 	stopExecution(console, 'filesystem.setup', foldersError, foldersError)
 	return
+end
+markPistonwareBufferFilesystemReady()
+pcall(function()
+	if type(writefile) == 'function' and shared.PistonwareUnlockedSource then
+		writefile('pistonware/loader_unlocked.lua', shared.PistonwareUnlockedSource)
 	end
-	markPistonwareBufferFilesystemReady()
-	pcall(function()
-		if type(writefile) == 'function' and shared.PistonwareUnlockedSource then
-			writefile('pistonware/loader_unlocked.lua', shared.PistonwareUnlockedSource)
-		end
-	end)
-	logger:addFile('pistonware/loader.log')
+end)
+logger:addFile('pistonware/loader.log')
 telemetry:addFile('pistonware/loader_telemetry.jsonl')
 
 local releaseOk, releaseError = resolveRelease()
@@ -3347,15 +3013,6 @@ if not releaseOk then
 end
 console:SetLine(('Loading %s (%s)...'):format(release.channel, release.version))
 
---[[ Self-repair. pistonware/bootpending_<UserId>.txt is written just before main.lua runs and
-emptied by main.lua once the profile has applied, so finding it filled means this account's last
-boot never finished: it stopped on an error, or hung, or the game closed on it. One file per
-account, since accounts share an install, and another client still loading is not this one's
-failure. This run then fetches every cached file again at the release commit, without touching
-profiles: an empty manifest makes the update pass refresh them all, and with cacheReady off
-nothing is trusted from disk unless it cannot be fetched (repairFallback, which main.lua also
-applies to the place file). A run with no LocalPlayer after 5 s (a teleport-queued run can start
-before there is one) leaves the check to a later run rather than guess at the account. ]]
 local bootPendingPath
 pcall(function()
 	local players = cloneref(game:GetService('Players'))
@@ -3373,9 +3030,6 @@ if bootPendingPath then
 		repairing = isfile(bootPendingPath) and readfile(bootPendingPath) ~= ''
 	end)
 end
---[[ A repair whose release came from the marker, because the API, git refs, commit feed and tree all
-failed, first checks with one request whether GitHub's raw files answer. With none there is nothing
-to fetch, and the repair waits for a run that can reach GitHub. ]]
 if repairing and release.fromMarker then
 	local rawUp = false
 	pcall(function()
@@ -3396,30 +3050,8 @@ if repairing then
 	console:SetLine('Repairing files after an incomplete load...')
 end
 
---[[ Step 1: hold here until ROBLOX itself is ready. Everything after this touches game state
-(or hands off to main.lua, which does), so the shared.Slinky* flags the injecting loadstring
-sets have to be in place and the place has to be loaded before we move on.
-Step 1b runs CONCURRENTLY with Step 1, not after it.
-
-These two phases have nothing to do with each other: waiting on Roblox is pure dead time
-(seconds of it when someone injects at the loading screen) and the update check is pure
-network. Run in sequence, the boot paid for both. Started here, the update check happens
-inside the wait it used to follow, and on a warm cache it is finished before Roblox is.
-
-Nothing in updateCachedFiles touches game state, which is what made the old ordering
-necessary in the first place -- it reads a GitHub tree and writes files into pistonware/.
-Both folders and authentication are already behind us, so the security ordering is intact:
-this still cannot start until a key has validated.
-
-A reload skips the check only while the release marker still matches the resolved commit. The
-first teleport or reinject after a push runs it once, so the cache it leaves behind -- and the
-marker written at the end -- describe the same commit. ]]
 local updateDone = isDeveloper or (isReload and release.cacheReady)
 local cacheReconciled = false
---[[ Runs the cache update in the background. When the update is skipped, the repository tree is fetched
-in the background instead (not on a reload, where Step 2b is skipped), so Step 2b reads a finished
-memo rather than making a blocking api.github.com request on the boot thread. Every consumer treats
-a missing tree as skipping its check. ]]
 if not updateDone then
 	task.spawn(function()
 		local updateOk, updateError = xpcall(function()
@@ -3441,8 +3073,6 @@ else
 	end
 end
 
---[[ Waits up to 120 s for the game to load and for LocalPlayer. A shared.slinky still set means the old
-GUI is mid-teardown (main.lua uninjects it), so the flags get a moment to settle. ]]
 do
 	local playersService = cloneref(game:GetService('Players'))
 	local deadline = os.clock() + 120
@@ -3457,8 +3087,6 @@ end
 phase('waiting for ROBLOX')
 if console:IsAborted() or loaderStopped then deleteInstall() return end
 
---[[ Join the update check before anything reads a cached .lua file. Bounded for the same reason
-every other join in this file is: a stalled update must cost the update, not the boot. ]]
 if not updateDone then
 	console:SetLine('Checking for updates...')
 	joinBatch(function() return updateDone end, 60)
@@ -3468,10 +3096,6 @@ end
 phase('update check')
 console:SetProgress(0.46)
 
---[[ How many profiles the folder holds: a <name>.json each, or the <name><placeId>.txt of an older
-build until guilibrary.lua has converted it. The profile of another game, <name>.<placeId>.json,
-counts too: it is a profile, and the install is not new. settings.json, the old folder and the
-loader's own notes in there are not profiles. ]]
 local function countProfiles()
 	local count = 0
 	for _, path in listfiles('pistonware/profiles') do
@@ -3483,18 +3107,11 @@ local function countProfiles()
 	return count
 end
 
---[[ Detect the very first run (no profile in the folder yet) BEFORE downloading, so we
-know afterwards whether to show the prompts below. ]]
 local firstRunProfiles = false
 pcall(function()
 	firstRunProfiles = countProfiles() == 0
 end)
 
---[[ profilecheck.txt persists a prior 'No' on the first-run download prompt, and optout.txt
-persists a prior 'No' (or 'Do not ask me again') on the sync prompt. Either file is enough:
-both live on disk next to the other saved decisions, so a rejection still holds after a reload
-or a rejoin. Whitespace is ignored on the way back in -- a trailing newline from writefile used
-to fail the exact 'false' compare and ask again every reinject. ]]
 local syncOptedOut = false
 pcall(function()
 	syncOptedOut = isfile('pistonware/optout.txt')
@@ -3507,11 +3124,7 @@ pcall(function()
 end)
 declinedDownload = declinedDownload or syncOptedOut
 
---[[ Step 2: offer the shipped configs. ]]
 local wantsDownload = true
---[[ First run: asks whether to download the shipped configs. Cancelling is checked before the answer, so
-it never counts as No. A timeout falls back to Yes; only an explicit No is recorded, in both
-profiles/profilecheck.txt and optout.txt, so losing one file cannot bring the prompt back. ]]
 if firstRunProfiles and not declinedDownload then
 	console:SetProgress(0.47)
 	local ok, res = pcall(function()
@@ -3532,25 +3145,23 @@ end
 console:SetProgress(0.53)
 
 local downloadedConfigs = false
---[[ Downloads the shipped configs on a first run and records the fingerprint of profiles/ in
-profiles/profilecommit.txt, so later sessions can tell whether profiles/ changed on GitHub since. ]]
 if firstRunProfiles and not declinedDownload and wantsDownload then
 	console:SetLine('Downloading configs...')
-		local synced = false
-		pcall(function()
-			local body = fetchProfilesListing()
-			if body then
-				synced = downloadProfilesListing(body, nil, function(completed, total)
-					console:SetLine('Downloading configs ('..completed..'/'..total..')...')
-					console:SetProgress(0.53 + 0.2 * (completed / math.max(total, 1)))
+	local synced = false
+	pcall(function()
+		local body = fetchProfilesListing()
+		if body then
+			synced = downloadProfilesListing(body, nil, function(completed, total)
+				console:SetLine('Downloading configs ('..completed..'/'..total..')...')
+				console:SetProgress(0.53 + 0.2 * (completed / math.max(total, 1)))
 			end)
 		end
 	end)
-		if synced then
-			pcall(function()
-				downloadedConfigs = countProfiles() > 0
-			end)
-		end
+	if synced then
+		pcall(function()
+			downloadedConfigs = countProfiles() > 0
+		end)
+	end
 	if downloadedConfigs then
 		pcall(function()
 			local commit = profilesFingerprint()
@@ -3560,24 +3171,8 @@ if firstRunProfiles and not declinedDownload and wantsDownload then
 		end)
 	end
 end
---[[ Repeat the cleanup here: downloads already in flight when cancel fired can land after its wipe. ]]
 if console:IsAborted() then deleteInstall() return end
 
---[[ Step 2b, existing installs: when profiles/ changed on GitHub since the last download or sync, offers
-to replace the shipped configs with the latest ones. Only files the repository ships are fetched;
-profiles the user made stay. Skipped on reinjects and teleports, and when optout.txt exists (delete
-it, and a profilecheck.txt that says 'false', to be asked again), which is checked before the
-fingerprint request. A stored value that is a 40-character git sha can never equal a 'p1-'
-fingerprint, so it is replaced silently rather than read as a change. No and 'Do not ask me again'
-are both saved to optout.txt; a timeout leaves the stored commit stale, so the prompt returns next
-session.
-
-The equipped profile is read before anything is overwritten, from the live shared.slinky first, else
-settings.json (or the older <GameId>.gui.txt), and handed back through shared.SlinkyCustomProfile,
-because mergeGuiState writes the repository's copy verbatim on a decode failure. A previous instance
-is unloaded before the files are written, since its unload saves its in-memory config over them. The
-listing and the file contents are both fetched at the tree's sha, so a sync right after a push
-cannot take a stale CDN copy. ]]
 if not firstRunProfiles and not declinedDownload and not isReload and not syncOptedOut then
 	local latestCommit, cachedCommit
 	pcall(function()
@@ -3633,17 +3228,17 @@ if not firstRunProfiles and not declinedDownload and not isReload and not syncOp
 				end
 				local body = fetchProfilesListing()
 				local treeSha = repoTree and repoTree.sha
-			if body and treeSha then
-				local synced = downloadProfilesListing(body, treeSha, function(completed, total)
-					console:SetLine('Syncing configs ('..completed..'/'..total..')...')
-					console:SetProgress(0.6 + 0.13 * (completed / math.max(total, 1)))
-				end)
-				if synced then
-					writefile('pistonware/profiles/profilecommit.txt', latestCommit)
-				else
-					logger:warn('profiles.sync', 'profile sync did not complete; retrying on the next run')
+				if body and treeSha then
+					local synced = downloadProfilesListing(body, treeSha, function(completed, total)
+						console:SetLine('Syncing configs ('..completed..'/'..total..')...')
+						console:SetProgress(0.6 + 0.13 * (completed / math.max(total, 1)))
+					end)
+					if synced then
+						writefile('pistonware/profiles/profilecommit.txt', latestCommit)
+					else
+						logger:warn('profiles.sync', 'profile sync did not complete; retrying on the next run')
+					end
 				end
-			end
 			end)
 			if console:IsAborted() then deleteInstall() return end
 
@@ -3656,10 +3251,6 @@ end
 phase('config download/sync')
 console:SetProgress(0.73)
 
---[[ Step 3: after the shipped configs download, asks which one loads by default and hands it to
-main.lua's finishLoading through shared.SlinkyCustomProfile; the keys are the profile file names
-without .json. No fallback: on a timeout or a headless console nothing is set, and the profile saved
-in settings.json decides. ]]
 if downloadedConfigs then
 	local ok, choice = pcall(function()
 		return console:Ask('Which config would you like to load by default?', {
@@ -3676,11 +3267,7 @@ end
 phase('config prompt')
 console:SetProgress(0.8)
 console:SetLine('Loading pistonware...')
---[[ Reveals the last couple of rows while main.lua downloads and builds the GUI, so the face
-is still one row short of finished when injection actually completes. ]]
 local injecting = true
---[[ Creeps the progress bar from 0.8 toward 0.93 while main.lua injects. injecting is checked again
-after each wait, because a late report would land after Finish() has asked for the full face. ]]
 task.spawn(function()
 	local alpha = 0.8
 	while injecting and alpha < 0.93 do
@@ -3691,9 +3278,6 @@ task.spawn(function()
 	end
 end)
 
---[[ Names this boot's pistonware/bootpending_<UserId>.txt. main.lua empties it once the profile has
-applied; still filled at the next run, it means this boot never finished and that run repairs the
-install. With no LocalPlayer by now the boot is not marked. ]]
 if not bootPendingPath then
 	pcall(function()
 		local player = cloneref(game:GetService('Players')).LocalPlayer
@@ -3707,9 +3291,6 @@ if bootPendingPath then
 	pcall(writefile, bootPendingPath, tostring(os.time())..' '..tostring(release.version))
 end
 
---[[ Runs main.lua under xpcall, so a failure shows on the console line instead of leaving the window on
-'Loading pistonware...', and the buffer keeps the trace. The chunk downloadFile compiled under the
-name 'main' to validate it is the one that runs. ]]
 local ok, result = xpcall(function()
 	local source, chunk = downloadFile('pistonware/main.lua', nil, 'main')
 	local compileError
@@ -3724,15 +3305,9 @@ end, errorTrace)
 injecting = false
 phase('main.lua')
 stopHoldingLogs()
---[[ Consumed only now: main.lua reads the flag itself while loading (it suppresses the 'Finished
-Loading' notification on a reload). Left set it would leak into the rest of the session,
-since main.lua never clears it and the next teleport/reinject sets it again anyway. ]]
 shared.slinkyreload = nil
---[[ Boot is over (successfully or not) -- reinjects and later manual runs may proceed. ]]
 shared.PistonwareLoaderBoot = nil
 
---[[ Cancelled while the GUI was already building: tear that back down too, then wipe whatever
-the run wrote after cancel's first pass. ]]
 if console:IsAborted() then
 	if shared.slinky then
 		pcall(function() shared.slinky:unload() end)
@@ -3742,10 +3317,6 @@ if console:IsAborted() then
 	return
 end
 
---[[ On success the release marker is written only when the cache already matched or this boot reconciled
-it (or in developer mode), no cache write failed and main.lua finished the boot. Otherwise it would
-vouch for files at the previous commit or files that are not there; held back, the next boot fetches
-them again. ]]
 if ok then
 	local cacheSound = not cacheWriteFailed and not shared.PistonwareCacheWriteFailed and not shared.PistonwareBootFailed
 	if (release.cacheReady or cacheReconciled or isDeveloper) and cacheSound then
@@ -3760,9 +3331,7 @@ if ok then
 	console:Finish('Injected successfully.', 5)
 	return result
 end
---[[ Copied as well as printed: the message is long, full of executor paths, and the person
-hitting it is usually being asked to report it. Done here rather than inside console:Fail so
-a headless reload (which has no window to read) still leaves it on the clipboard. ]]
+
 local failure = 'Injection failed: '..safeText(result, 3000)
 local copied = pcall(function() setclipboard(failure) end)
 stopExecution(console, 'main.load', result, result, failure..(copied and '\n\n(copied to clipboard)' or ''))
