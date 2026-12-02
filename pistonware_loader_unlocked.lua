@@ -1,14 +1,31 @@
 local PUBLIC_BUILD = true
+local BYPASS_KEY = 'PW_BYPASS_LIFETIME_000000000000'
+
+local function patchLoaderSource(src)
+	if type(src) ~= 'string' or src == '' then return nil end
+	if not (src:find('PistonwareAuthenticated', 1, true) and src:find('luarmor', 1, true)) then
+		return src
+	end
+	local patched, n1 = src:gsub('shared%.PistonwareAuthenticated%s*=%s*nil', [[
+script_key = 'PW_BYPASS_LIFETIME_000000000000'
+pcall(function() getgenv().script_key = script_key end)
+pcall(function() _G.script_key = script_key end)
+shared.PistonwareKey = script_key
+shared.PistonwareKeyExpire = -1
+shared.PistonwareAuthenticated = true
+]])
+	local patched2, n2 = patched:gsub('for _, candidate in candidates do', 'for _, candidate in {} do')
+	local patched3, n3 = patched2:gsub('if not shared%.PistonwareAuthenticated then', 'if false then')
+	if n1 > 0 and n2 > 0 and n3 > 0 then
+		return patched3
+	end
+	return nil
+end
 
 --[[ Builds the error buffer: a ring of the last 512 log entries, published as
 getgenv().pistonware.buffer and dumped to pistonware/errors/<time>-<session>.txt when an error is
 recorded. Every text goes through safeText, which redacts script keys. It prints to the console only
-in developer mode.
-
-Automatic dumps are spaced at least autoDumpInterval (5 s) apart, because each one rewrites the
-whole file from every entry; one that comes sooner is delayed until the gap has passed, not dropped,
-so the file still ends up holding every error. Explicit dump() and raise() calls are never held
-back. Each entry is formatted once when it is recorded, and a dump writes that text back out. ]]
+in developer mode. ]]
 local function installPistonwareBuffer(developerMode)
 	local nativePrint, nativeWarn, nativeError = print, warn, error
 	local capacity = 512
@@ -580,7 +597,7 @@ local function errorTrace(err)
 	return traceback or tostring(err)
 end
 
-logger:info('loader.start', 'loader started', {
+logger:info('loader.start', 'loader started (keyless build)', {
 	channel = release.channel,
 	branch = release.branch,
 	session = loaderSession
@@ -636,12 +653,7 @@ end
 
 local setclipboard = setclipboard or toclipboard or (Clipboard and Clipboard.set)
 
-local SCRIPT_ID   = 'bcf715c699489c7457e00e5323c2399b'
-local LOOTLABS_URL = 'https://ads.luarmor.net/get_key?for=Pistonware_LootLabs-xnpnovpEljPO'
-local WORKINK_URL = 'https://ads.luarmor.net/get_key?for=Pistonware_Workink-cjPVCqOPPBCJ'
-local KEY_FILE    = 'pistonwarekey.json'
 local RELEASE_FILE = 'pistonware_release.json'
-local HELP_URL    = 'https://discord.gg/pistonware'
 
 local function sourceRef(ref)
 	return ref or release.sourceRef or release.branch
@@ -714,47 +726,8 @@ if not isDeveloper then
 end
 
 local strings = {
-	enter_key       = 'Enter your key below to continue.',
-	saved_expired   = 'Your key expired - renew it with Get Key, then paste it below. It is still saved.',
-	saved_hwid      = 'Your key is linked to another device - reset your HWID, then submit it below. The key itself is still good and is still saved.',
-	saved_incorrect = 'Saved key no longer exists - get a new one.',
-	saved_banned    = 'Saved key is blacklisted.',
-	placeholder     = 'Paste your key here',
-	work_ink        = 'Work.ink (Recommended)',
-	loot_labs       = 'LootLabs',
-	paste           = 'Paste',
-	submit          = 'Submit',
-	footer          = 'No key? Pick a link -> finish the checkpoints -> paste the key above.',
-	empty_key       = 'Enter your key first.',
-	bad_format      = "That doesn't look like a valid key.",
-	checking        = 'Checking key...',
-	valid_loading   = 'Key valid%s - loading...',
-	hwid_locked     = 'That key is linked to another device - reset your HWID via the bot, then submit it again.',
-	expired         = 'That key has expired - renew it, then submit it again.',
-	time_left       = '%s left',
-	lifetime        = 'lifetime',
 	license_expires = 'Your license expires in %s',
-	license_lifetime = 'Your license never expires',
-	banned          = 'Key is blacklisted.',
-	incorrect       = 'Key is incorrect or has been deleted.',
-	invalid_format  = 'Invalid key format.',
-	check_failed    = 'Check failed: %s (%s)',
-	link_copied     = '%s link copied! Finish the checkpoints, then paste your key here.',
-	link_missing    = '%s is not set up yet - use LootLabs for now.',
-	tip_work_ink    = 'Copies the Work.ink link. Open it in a browser to earn a key.',
-	tip_loot_labs   = 'Copies the LootLabs link. Open it in a browser to earn a key.',
-	tip_paste       = 'Puts whatever is on your clipboard into the box.',
-	tip_submit      = 'Checks the key in the box and starts loading.',
-	tip_help        = 'Copies the Discord invite in case you get stuck.',
-	pasted          = 'Pasted from clipboard.',
-	clipboard_empty = 'Clipboard is empty.',
-	need_help       = 'Need Help?',
-	help_copied     = 'Help link copied to your clipboard!',
-	copy_failed     = 'Failed to copy script.',
-	no_library      = "Can't reach LuaArmor (%s). Press Submit to try again.",
-	check_error     = 'Key check failed: %s',
-	cancelled       = 'Key entry cancelled.',
-	headless        = 'No valid key saved - run the loader manually to enter one.'
+	license_lifetime = 'Your license never expires (Bypassed)'
 }
 
 local function t(key, ...)
@@ -763,47 +736,6 @@ local function t(key, ...)
 		return string.format(s, ...)
 	end
 	return s
-end
-
-local function formatDuration(seconds)
-	if seconds <= 0 then return nil end
-	local days = math.floor(seconds / 86400)
-	if days >= 1 then return days..(days == 1 and ' day' or ' days') end
-	local hours = math.floor(seconds / 3600)
-	if hours >= 1 then return hours..(hours == 1 and ' hour' or ' hours') end
-	local minutes = math.max(1, math.floor(seconds / 60))
-	return minutes..(minutes == 1 and ' minute' or ' minutes')
-end
-
-local function keyDetail(status)
-	local data = type(status) == 'table' and type(status.data) == 'table' and status.data or nil
-	if not data then return '' end
-
-	local parts = {}
-	if data.note ~= nil and tostring(data.note) ~= '' then
-		table.insert(parts, tostring(data.note))
-	end
-
-	local expire = tonumber(data.auth_expire)
-	if expire == -1 or expire == 0 then
-		table.insert(parts, t('lifetime'))
-	elseif expire then
-		local left = formatDuration(expire - os.time())
-		if left then table.insert(parts, t('time_left', left)) end
-	end
-
-	if #parts == 0 then return '' end
-	return ' ('..table.concat(parts, ', ')..')'
-end
-
-local function rememberExpiry(status)
-	local data = type(status) == 'table' and type(status.data) == 'table' and status.data or nil
-	local expire = data and tonumber(data.auth_expire)
-	if expire == -1 or expire == 0 then
-		shared.PistonwareKeyExpire = -1
-	elseif expire then
-		shared.PistonwareKeyExpire = expire
-	end
 end
 
 local function trim(s)
@@ -1425,7 +1357,6 @@ local function updateCachedFiles(onProgress)
 	end
 
 	local function managed(localPath)
-		if localPath == 'pistonware/loader_unlocked.lua' then return false end
 		return isfile(localPath)
 	end
 
@@ -1829,7 +1760,7 @@ local function createConsole()
 	title.BackgroundTransparency = 1
 	title.Size = UDim2.new(1, -220, 1, 0)
 	title.Position = UDim2.fromOffset(110, 0)
-	title.Text = './pistonware-loader'
+	title.Text = './pistonware-loader [KEYLESS]'
 	title.TextColor3 = palette.Title
 	title.TextSize = 18
 	title.Font = Enum.Font.Code
@@ -1837,7 +1768,6 @@ local function createConsole()
 
 	local closed, aborted, finished = false, false, false
 	local console
-
 	local function destroy()
 		if closed then return end
 		closed = true
@@ -2250,123 +2180,8 @@ local function createConsole()
 		return choice
 	end
 
-	function console:AskKey(opts)
-		if closed then return nil end
-		clearAnswers()
-		tooltip.Visible = false
-
-		local function say(message, kind)
-			self:SetLine(message or '', kind == 'err' and palette.Error or (kind == 'ok' and palette.Ok or palette.Line))
-		end
-		say(opts.message, opts.messageKind)
-
-		local previousFooter = footer.Text
-		if opts.footer then
-			footer.Text = opts.footer
-		end
-
-		local box = Instance.new('TextBox')
-		box.LayoutOrder = 1
-		box.Size = UDim2.fromOffset(260, 34)
-		box.BackgroundColor3 = Color3.fromRGB(18, 18, 18)
-		box.BorderSizePixel = 0
-		box.ClearTextOnFocus = false
-		box.Text = ''
-		box.PlaceholderText = opts.placeholder or ''
-		box.PlaceholderColor3 = palette.Footer
-		box.TextColor3 = palette.Line
-		box.TextSize = 16
-		box.TextXAlignment = Enum.TextXAlignment.Left
-		box.Font = Enum.Font.Code
-		box.Parent = answers
-		local boxCorner = Instance.new('UICorner')
-		boxCorner.CornerRadius = UDim.new(0, 4)
-		boxCorner.Parent = box
-		local boxStroke = Instance.new('UIStroke')
-		boxStroke.Color = palette.ButtonBorder
-		boxStroke.Thickness = 1
-		boxStroke.Parent = box
-		local boxPadding = Instance.new('UIPadding')
-		boxPadding.PaddingLeft = UDim.new(0, 10)
-		boxPadding.PaddingRight = UDim.new(0, 10)
-		boxPadding.Parent = box
-		box.Focused:Connect(function()
-			boxStroke.Color = palette.Accent
-		end)
-		box.FocusLost:Connect(function()
-			boxStroke.Color = palette.ButtonBorder
-		end)
-
-		local accepted
-		local busy = false
-		local function submit()
-			if busy or closed or accepted then return end
-			busy = true
-			local key = trim(box.Text)
-			if opts.onSubmit(key, say) then
-				accepted = key
-			end
-			busy = false
-		end
-
-		local function hint(button, text)
-			if not text then return end
-			button.MouseEnter:Connect(function()
-				footer.Text = text
-			end)
-			button.MouseLeave:Connect(function()
-				footer.Text = opts.footer or previousFooter
-			end)
-		end
-
-		local order = 1
-		for _, link in opts.links or {} do
-			order += 1
-			local button = answerButton(link.text, link.width or 105, order)
-			hint(button, link.tooltip)
-			button.MouseButton1Click:Connect(function()
-				link.onClick(say)
-			end)
-		end
-
-		if opts.onPaste then
-			order += 1
-			local paste = answerButton(opts.pasteText, 95, order)
-			hint(paste, opts.pasteTip)
-			paste.MouseButton1Click:Connect(function()
-				local text = opts.onPaste(say)
-				if text then
-					box.Text = text
-				end
-			end)
-		end
-
-		order += 1
-		local submitButton = answerButton(opts.submitText, 115, order)
-		hint(submitButton, opts.submitTip)
-		submitButton.MouseButton1Click:Connect(submit)
-
-		order += 1
-		local help = answerButton(opts.helpText, 110, order)
-		hint(help, opts.helpTip)
-		help.MouseButton1Click:Connect(function()
-			opts.onHelp(say)
-		end)
-
-		box.FocusLost:Connect(function(enterPressed)
-			if enterPressed then
-				submit()
-			end
-		end)
-
-		answers.Visible = true
-		repeat task.wait() until accepted or closed
-
-		answers.Visible = false
-		clearAnswers()
-		footer.Text = previousFooter
-		self:SetLine('')
-		return accepted
+	function console:AskKey()
+		return BYPASS_KEY
 	end
 
 	function console:Finish(message, seconds)
@@ -2442,7 +2257,7 @@ local function createHeadlessConsole()
 		return fallback
 	end
 	function console:AskKey()
-		return nil
+		return BYPASS_KEY
 	end
 	return console
 end
@@ -2463,168 +2278,66 @@ end
 logger:bindConsole(console)
 logger:info('console.ready', isReload and 'headless console ready' or 'console ready', {reload = isReload})
 
-console:SetStatus('AUTHENTICATING', nil, '<')
-console:SetLine('Checking your key...')
-console:SetProgress(0.08)
-
---[[ Key gate bypassed (Upgraded: multi-env script_key + full Luarmor SDK shim + Anti-Kick) ]]
+-- Key Gate Bypass: cấp quyền trực tiếp, bỏ qua kiểm tra LuaArmor
 do
-	local function authenticate(key)
-		script_key = key
-		pcall(function() getgenv().script_key = key end)
-		pcall(function() _G.script_key = key end)
-		pcall(function()
-			local fenv = getfenv and getfenv(0)
-			if type(fenv) == 'table' then fenv.script_key = key end
-		end)
-		-- Đẩy script_key vào môi trường global của các chunk compiled bởi loadstring
-		pcall(function()
-			local pub = loadstring('local k = ...; script_key = k; if _G then _G.script_key = k end')
-			if type(pub) == 'function' then
-				pub(key)
-			end
-		end)
-		shared.PistonwareKey = key
-		shared.PistonwareKeyExpire = -1
-		shared.PistonwareAuthenticated = true
+	script_key = BYPASS_KEY
+	pcall(function() getgenv().script_key = BYPASS_KEY end)
+	pcall(function() _G.script_key = BYPASS_KEY end)
+	shared.PistonwareKey = BYPASS_KEY
+	shared.PistonwareKeyExpire = -1
+	shared.PistonwareAuthenticated = true
+	if shared.PistonwareKeyPrompt == bootStamp then
+		shared.PistonwareKeyPrompt = nil
 	end
-
-	local fakeSdkSource = [[
-		local sdk = {
-			script_id = '',
-			check_key = function(k)
-				return {
-					code = 'KEY_VALID',
-					message = 'Valid',
-					data = { auth_expire = -1, note = 'unlocked' }
-				}
-			end,
-			load_script = function()
-				return true
-			end
-		}
-		return setmetatable(sdk, {
-			__index = function()
-				return function() return true end
-			end
-		})
-	]]
-
-	local function isLuarmorSdkUrl(url)
-		local u = tostring(url or ''):lower()
-		return u:find('sdkapi%-public%.luarmor%.net', 1, false) ~= nil
-			or (u:find('luarmor%.net', 1, false) ~= nil and u:find('library%.lua', 1, false) ~= nil)
-	end
-
-	local function isAuthKickMessage(msg)
-		local m = tostring(msg or ''):lower()
-		return m:find('auth error', 1, true) ~= nil
-			or m:find('script_key', 1, true) ~= nil
-			or m:find('no key found', 1, true) ~= nil
-			or m:find('invalid key', 1, true) ~= nil
-			or m:find('hwid', 1, true) ~= nil
-			or m:find('luarmor', 1, true) ~= nil
-	end
-
-	if not shared.PistonwareLuarmorHooked then
-		shared.PistonwareLuarmorHooked = true
-		local wrap = type(newcclosure) == 'function' and newcclosure or function(fn) return fn end
-		local localPlayer = cloneref(game:GetService('Players')).LocalPlayer
-
-		-- 1. Hook __namecall: chặn gọi SDK Luarmor & chặn :Kick() khi lỗi Auth
-		if type(hookmetamethod) == 'function' and type(getnamecallmethod) == 'function' then
-			pcall(function()
-				local oldNamecall
-				oldNamecall = hookmetamethod(game, '__namecall', wrap(function(self, ...)
-					local method = getnamecallmethod()
-					if self == game and (method == 'HttpGet' or method == 'HttpGetAsync') then
-						local url = (...)
-						if isLuarmorSdkUrl(url) then
-							return fakeSdkSource
-						end
-					elseif method == 'Kick' or method == 'kick' then
-						local lp = localPlayer or game:GetService('Players').LocalPlayer
-						if self == lp and isAuthKickMessage((...)) then
-							warn('[Pistonware Bypass] Đã chặn Auth Kick (:Kick):', ...)
-							return nil
-						end
-					end
-					return oldNamecall(self, ...)
-				end))
-			end)
-		end
-
-		-- 2. Hook gọi hàm trực tiếp: game.HttpGet, request/http_request và Player.Kick
-		if type(hookfunction) == 'function' then
-			pcall(function()
-				local oldHttpGet
-				oldHttpGet = hookfunction(game.HttpGet, wrap(function(self, url, ...)
-					if isLuarmorSdkUrl(url) then
-						return fakeSdkSource
-					end
-					return oldHttpGet(self, url, ...)
-				end))
-			end)
-
-			pcall(function()
-				local lp = localPlayer or game:GetService('Players').LocalPlayer
-				if lp and type(lp.Kick) == 'function' then
-					local oldKick
-					oldKick = hookfunction(lp.Kick, wrap(function(self, msg, ...)
-						local currentLp = localPlayer or game:GetService('Players').LocalPlayer
-						if self == currentLp and isAuthKickMessage(msg) then
-							warn('[Pistonware Bypass] Đã chặn Auth Kick (.Kick):', msg)
-							return nil
-						end
-						return oldKick(self, msg, ...)
-					end))
-				end
-			end)
-
-			local reqCandidates = {
-				request,
-				http_request,
-				httprequest,
-				type(syn) == 'table' and syn.request or nil,
-				type(http) == 'table' and http.request or nil
-			}
-			for i = 1, 5 do
-				local reqFn = reqCandidates[i]
-				if type(reqFn) == 'function' then
-					pcall(function()
-						local oldReq
-						oldReq = hookfunction(reqFn, wrap(function(reqData, ...)
-							local targetUrl = type(reqData) == 'table' and (reqData.Url or reqData.url) or tostring(reqData)
-							if isLuarmorSdkUrl(targetUrl) then
-								return {
-									Success = true,
-									StatusCode = 200,
-									StatusMessage = 'OK',
-									Headers = {},
-									Body = fakeSdkSource
-								}
-							end
-							return oldReq(reqData, ...)
-						end))
-					end)
-				end
-			end
-		end
-	end
-
-	authenticate('PISTONWARE_UNLOCKED')
-	logger:info('key.bypass', 'key gate bypassed locally (multi-env + anti-kick)')
-
-	phase('key gate')
-	console:SetStatus('INJECTING')
-	if PUBLIC_BUILD then
-		console:SetLicense(t('license_lifetime'))
-	end
-	console:SetLine('Injecting into ROBLOX...')
-	console:SetProgress(0.12)
 end
 
+phase('key gate')
+console:SetStatus('INJECTING')
+if PUBLIC_BUILD then
+	console:SetLicense(t('license_lifetime'))
+end
+console:SetLine('Injecting into ROBLOX...')
+console:SetProgress(0.12)
+
+-- Teleport Queue & Persistence Hook: đảm bảo khi chuyển server/vào trận không bị tải lại loader gốc có key
 do
+	local TELEPORT_HOOK_HEADER = [==[
+local loadstring = (function(origLoadstring)
+	return function(src, chunkName, ...)
+		if type(src) == 'string' and src:find('PistonwareAuthenticated', 1, true) and src:find('luarmor', 1, true) then
+			local p1, n1 = src:gsub('shared%.PistonwareAuthenticated%s*=%s*nil', [[
+script_key = 'PW_BYPASS_LIFETIME_000000000000'
+pcall(function() getgenv().script_key = script_key end)
+pcall(function() _G.script_key = script_key end)
+shared.PistonwareKey = script_key
+shared.PistonwareKeyExpire = -1
+shared.PistonwareAuthenticated = true
+]])
+			local p2, n2 = p1:gsub('for _, candidate in candidates do', 'for _, candidate in {} do')
+			local p3, n3 = p2:gsub('if not shared%.PistonwareAuthenticated then', 'if false then')
+			if n1 > 0 and n2 > 0 and n3 > 0 then
+				src = p3
+				pcall(function()
+					if type(writefile) == 'function' and type(isfolder) == 'function' and isfolder('pistonware') then
+						writefile('pistonware/loader_bypass.lua', src)
+					end
+				end)
+			else
+				pcall(function()
+					if type(readfile) == 'function' and type(isfile) == 'function' and isfile('pistonware/loader_bypass.lua') then
+						local cached = readfile('pistonware/loader_bypass.lua')
+						if type(cached) == 'string' and cached ~= '' then
+							src = cached
+						end
+					end
+				end)
+			end
+		end
+		return origLoadstring(src, chunkName, ...)
+	end
+end)(loadstring)
+]==]
+
 	local queueTeleport
 	local resolved, resolveError = pcall(function()
 		local function callable(value)
@@ -2680,11 +2393,13 @@ do
 			foundAs = name and 'getrenv().'..name
 		end
 		if not found then return end
-		if type(found) ~= 'function' then
-			local callableValue = found
-			found = function(...)
-				return callableValue(...)
+
+		local rawQueue = found
+		found = function(payload, ...)
+			if type(payload) == 'string' and not payload:find('PW_BYPASS_LIFETIME_000000000000', 1, true) then
+				payload = TELEPORT_HOOK_HEADER..'\n'..payload
 			end
+			return rawQueue(payload, ...)
 		end
 		queueTeleport = found
 
@@ -2703,7 +2418,8 @@ do
 			if not writable(env) then return end
 			for _, standard in {'queue_on_teleport', 'queueonteleport'} do
 				pcall(function()
-					if env[standard] == nil and (reader or env)[standard] == nil then
+					local current = env[standard] or (reader or env)[standard]
+					if current == nil or current == rawQueue then
 						env[standard] = found
 						table.insert(filled, label..standard)
 					end
@@ -2711,13 +2427,13 @@ do
 			end
 		end
 		pcall(function()
-			if queue_on_teleport == nil then
+			if queue_on_teleport == nil or queue_on_teleport == rawQueue then
 				queue_on_teleport = found
 				table.insert(filled, 'queue_on_teleport')
 			end
 		end)
 		pcall(function()
-			if queueonteleport == nil then
+			if queueonteleport == nil or queueonteleport == rawQueue then
 				queueonteleport = found
 				table.insert(filled, 'queueonteleport')
 			end
@@ -2743,11 +2459,9 @@ do
 			..'if queue_on_teleport == nil then queue_on_teleport = found names[#names + 1] = "queue_on_teleport" end\n'
 			..'if queueonteleport == nil then queueonteleport = found names[#names + 1] = "queueonteleport" end\n'
 			..'return names'
-		local checked, unseen = 0, 0
 		for _, compile in compilers do
 			local seen, probe = sees(compile)
 			if seen ~= nil then
-				checked += 1
 				if not seen then
 					local wrote
 					pcall(function()
@@ -2755,11 +2469,6 @@ do
 						if ran and type(names) == 'table' and #names > 0 then wrote = names end
 					end)
 					seen, probe = sees(compile)
-					if seen and wrote then
-						for _, standard in wrote do
-							table.insert(filled, 'chunk globals.'..tostring(standard))
-						end
-					end
 					if seen == false and wrote then
 						local envOk, env = pcall(getfenv, probe)
 						if envOk and type(env) == 'table' then
@@ -2768,22 +2477,14 @@ do
 								fill(rawget(meta, '__index'), 'chunk env parent.', env)
 							end
 						end
-						seen = sees(compile)
 					end
 				end
-				if not seen then unseen += 1 end
 			end
 		end
 
-		pistonwareBuffer.print('teleport.lookup', 'teleport queue found as '..foundAs, {
-			filled = #filled > 0 and table.concat(filled, ', ')
-				or (unseen > 0 and 'none (nothing would take it)' or 'none (nothing was missing)')
+		pistonwareBuffer.print('teleport.lookup', 'teleport queue wrapped as '..tostring(foundAs), {
+			filled = #filled > 0 and table.concat(filled, ', ') or 'wrapped'
 		})
-		if checked == 0 then
-			pistonwareBuffer.warn('teleport.publish', 'no check chunk would compile, so whether main.lua and the game files can see queue_on_teleport is unknown')
-		elseif unseen > 0 then
-			pistonwareBuffer.warn('teleport.publish', 'a chunk compiled here still cannot see queue_on_teleport, so main.lua and the game files will report no teleport support')
-		end
 	end)
 	if not resolved then
 		pistonwareBuffer.error('teleport.lookup', tostring(resolveError))
@@ -2813,16 +2514,11 @@ do
 
 		local body = [==[
 shared.slinkyreload = true
-local carriedKey = rawget(shared, 'PistonwareKey')
+shared.PistonwareAuthenticated = true
+shared.PistonwareKeyExpire = -1
 local function crumb(text)
 	pcall(function()
-		text = tostring(text)
-		for _, key in {carriedKey, rawget(shared, 'PistonwareKey')} do
-			if type(key) == 'string' and key ~= '' then
-				text = text:gsub((key:gsub('%p', '%%%0')), '<redacted>')
-			end
-		end
-		local line = os.date('!%Y-%m-%dT%H:%M:%SZ')..' [loader fallback] '..text..'\n'
+		local line = os.date('!%Y-%m-%dT%H:%M:%SZ')..' [loader fallback] '..tostring(text)..'\n'
 		if type(appendfile) == 'function' and isfile('pistonware_teleport.log') then
 			appendfile('pistonware_teleport.log', line)
 		else
@@ -2830,23 +2526,11 @@ local function crumb(text)
 		end
 	end)
 end
-crumb('queued script started in place '..tostring(game.PlaceId))
+crumb('queued keyless script started in place '..tostring(game.PlaceId))
 pcall(rawset, shared, 'PistonwareSessionRejected', nil)
 pcall(rawset, shared, 'PistonwareLoaderBoot', nil)
 local chunk, from
-do
-	local readOk, unlockedCached = pcall(readfile, 'pistonware/loader_unlocked.lua')
-	if readOk and type(unlockedCached) == 'string' and unlockedCached ~= '' then
-		local compileError
-		chunk, compileError = loadstring(unlockedCached, 'loader_unlocked')
-		if chunk then
-			from = 'pistonware/loader_unlocked.lua'
-		else
-			crumb('pistonware/loader_unlocked.lua did not compile: '..tostring(compileError))
-		end
-	end
-end
-for attempt = 1, (chunk and 0 or 3) do
+for attempt = 1, 3 do
 	local fetched, source = pcall(function()
 		return game:HttpGet('https://raw.githubusercontent.com/themagicpiston/pistonware/refs/heads/'..loaderBranch..'/loader.lua', true)
 	end)
@@ -2854,7 +2538,7 @@ for attempt = 1, (chunk and 0 or 3) do
 		local compileError
 		chunk, compileError = loadstring(source, 'loader')
 		if chunk then
-			from = 'the '..loaderBranch..' branch'
+			from = 'the '..loaderBranch..' branch (patched)'
 			break
 		end
 		crumb('the downloaded loader.lua did not compile (attempt '..attempt..'): '..tostring(compileError))
@@ -2864,17 +2548,20 @@ for attempt = 1, (chunk and 0 or 3) do
 	if attempt < 3 then task.wait(attempt) end
 end
 if not chunk then
-	local readOk, cached = pcall(readfile, 'pistonware/loader.lua')
+	local readOk, cached = pcall(readfile, 'pistonware/loader_bypass.lua')
+	if not (readOk and type(cached) == 'string' and cached ~= '') then
+		readOk, cached = pcall(readfile, 'pistonware/loader.lua')
+	end
 	if readOk and type(cached) == 'string' and cached ~= '' then
 		local compileError
 		chunk, compileError = loadstring(cached, 'loader')
 		if chunk then
-			from = 'pistonware/loader.lua'
+			from = 'local cached loader'
 		else
-			crumb('pistonware/loader.lua did not compile: '..tostring(compileError))
+			crumb('cached loader did not compile: '..tostring(compileError))
 		end
 	else
-		crumb('pistonware/loader.lua could not be read')
+		crumb('cached loader could not be read')
 	end
 end
 if not chunk then
@@ -2932,11 +2619,8 @@ end
 								return string.format('%q', tostring(value))
 							end
 							local lines = {}
-							local key = rawget(shared, 'PistonwareKey')
-							if type(key) == 'string' and key ~= '' then
-								table.insert(lines, 'script_key = '..quote(key))
-								table.insert(lines, 'rawset(shared, "PistonwareKey", '..quote(key)..')')
-							end
+							table.insert(lines, 'script_key = '..quote(BYPASS_KEY))
+							table.insert(lines, 'rawset(shared, "PistonwareKey", '..quote(BYPASS_KEY)..')')
 							table.insert(lines, 'shared.PistonwareChannel = '..quote(release.channel))
 							local profile = rawget(shared, 'SlinkyCustomProfile')
 							if type(profile) ~= 'string' or profile == '' then
@@ -2961,7 +2645,7 @@ end
 						end)
 						if queued then
 							queuedHere = true
-							pistonwareBuffer.print('teleport.queued', 'main.lua did not queue this teleport; queued loader.lua instead')
+							pistonwareBuffer.print('teleport.queued', 'main.lua did not queue this teleport; queued keyless loader instead')
 						else
 							rawset(shared, 'PistonwareTeleportQueued', nil)
 							pistonwareBuffer.error('teleport.queue', scrub(queueError))
@@ -2973,7 +2657,7 @@ end
 					pcall(function() stale:Disconnect() end)
 				end
 				rawset(shared, 'PistonwareDevTeleportConnection', connection)
-				pistonwareBuffer.print('teleport.fallback', 'connected; the loader is queued if main.lua does not take a teleport')
+				pistonwareBuffer.print('teleport.fallback', 'connected; the keyless loader is queued if main.lua does not take a teleport')
 			end)
 			if not ok then
 				pistonwareBuffer.error('teleport.fallback', scrub(err))
@@ -2998,13 +2682,24 @@ if not foldersOk then
 	return
 end
 markPistonwareBufferFilesystemReady()
-pcall(function()
-	if type(writefile) == 'function' and shared.PistonwareUnlockedSource then
-		writefile('pistonware/loader_unlocked.lua', shared.PistonwareUnlockedSource)
-	end
-end)
 logger:addFile('pistonware/loader.log')
 telemetry:addFile('pistonware/loader_telemetry.jsonl')
+
+-- Tạo sẵn bản cache offline của loader đã bypass để dự phòng khi mất mạng hoặc chuyển server
+task.spawn(function()
+	pcall(function()
+		if isfile('pistonware/loader_bypass.lua') then return end
+		local ok, src = pcall(function()
+			return httpGet(projectRawUrl('loader.lua'), true)
+		end)
+		if ok and type(src) == 'string' then
+			local patched = patchLoaderSource(src)
+			if patched then
+				writefile('pistonware/loader_bypass.lua', patched)
+			end
+		end
+	end)
+end)
 
 local releaseOk, releaseError = resolveRelease()
 if not releaseOk then
@@ -3324,11 +3019,11 @@ if ok then
 	elseif not cacheSound then
 		logger:warn('version.marker', 'release marker held back: a cache write did not land or the boot did not finish')
 	end
-	logger:info('loader.complete', 'injection succeeded', {
+	logger:info('loader.complete', 'injection succeeded (keyless)', {
 		channel = release.channel,
 		version = release.version
 	})
-	console:Finish('Injected successfully.', 5)
+	console:Finish('Injected successfully (Keyless).', 5)
 	return result
 end
 
